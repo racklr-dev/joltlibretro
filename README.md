@@ -33,6 +33,9 @@ libstdc++.so.6) and sets `TERM=xterm` for the TUI; it expects `jolt` at
 
 ## Cores and ROMs
 
+The example game is Super Tilt Bros: see `docs/super-tilt-bro.md` for the ROM,
+run command, keys and controls.
+
 `cores/` and `roms/` are gitignored. `deps.edn` declares the core with an
 absolute path local to the machine that built it - edit the `:jolt/native`
 entry to point at your own core (e.g. `gambatte_libretro.so`,
