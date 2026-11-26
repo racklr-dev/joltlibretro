@@ -3,6 +3,15 @@
 A libretro frontend written in Jolt: `dlopen` a libretro core and drive it
 over `jolt.ffi`, the way the canonical ffi-examples do.
 
+Here's an example of "Super Tilt Bros" being played in a TUI using Jolt
+
+
+
+https://github.com/user-attachments/assets/3c1a7940-8231-4fd8-a24e-1e76046d7713
+
+
+
+
 ## Layout
 
 - `src/libretro/core.clj`   - ffi structs/callbacks for the libretro API
