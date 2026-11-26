@@ -1,21 +1,16 @@
 ;; A libretro frontend written in Jolt: dlopen a libretro core and
- ;; drive it over jolt.ffi, the way the canonical ffi-examples do.
- ;;
- ;; The core is declared here, not in source: a :jolt/native entry is
- ;; dlopen'd RTLD_LOCAL before any namespace is required, and defcfns
- ;; resolve against that handle rather than the process-global namespace.
- ;; The absolute path below is local to this machine (see cores/).
- {:jolt/min-version "0.8.28"
+;; drive it over jolt.ffi, the way the canonical ffi-examples do.
+;;
+;; Cores are loaded at runtime by libretro.cores/load-core from
+;; $JOLT_LIBRETRO_HOME/cores (or ./cores), so there is no :jolt/native entry
+;; and no machine-local path here. Fetch cores + ROMs with ./install.sh.
+{:jolt/min-version "0.8.28"
 
-  :paths ["src"]
+ :paths ["src"]
 
-  :jolt/native
-  [{:name "gambatte"
-    :linux ["/home/jm/projects/jolt/jolt-libretro/cores/gambatte_libretro.so"]}]
-
-  :tasks {smoke    {:doc "load the core and read its system info, no ROM"
-                    :main-opts ["-m" "libretro.smoke"]}
-          play     {:doc "load a ROM and run frames to a PPM framebuffer"
-                    :main-opts ["-m" "libretro.run"]}
-          play-tui {:doc "live terminal frontend: ANSI half-block animation + keys"
-                    :main-opts ["-m" "libretro.tui"]}}}
+ :tasks {smoke    {:doc "load the gambatte core and read its system info, no ROM"
+                   :main-opts ["-m" "libretro.smoke"]}
+         play     {:doc "load a ROM and run frames to a PPM framebuffer"
+                   :main-opts ["-m" "libretro.run"]}
+         play-tui {:doc "live terminal frontend: ANSI half-block animation + keys"
+                   :main-opts ["-m" "libretro.tui"]}}}

@@ -14,17 +14,19 @@ Upstream builds two kinds of ROM:
 - `tilt_no_network_unrom_(E).nes` and `tilt_no_network_unrom512_(E).nes` -
   the no-networking builds, which run in any UNROM / UNROM-512 emulator.
 
-jolt-libretro's example is `roms/tilt_no_network_unrom512_(E).nes`
-(UNROM 512, mapper 30), which quicknes supports. `roms/` is gitignored (ROMs
-are binaries); get the ROM from upstream's
-[itch.io page](https://sgadrat.itch.io/super-tilt-bro) or build it from source
+jolt-libretro's example is the no-network UNROM build; `./install.sh` fetches
+`roms/tilt_no_network_unrom_(E).nes` automatically (UNROM, mapper 2). The
+UNROM-512 variant `tilt_no_network_unrom512_(E).nes` (mapper 30) works too -
+quicknes supports both. `roms/` is gitignored (ROMs are binaries);
+alternatively get a build from upstream's
+[itch.io page](https://sgadrat.itch.io/super-tilt-bro) or build from source
 (below).
 
 ## Run it
 
 ```sh
-./run.sh play-tui -- 'roms/tilt_no_network_unrom512_(E).nes'   # live terminal frontend
-./run.sh play -- 'roms/tilt_no_network_unrom512_(E).nes'       # headless, writes frame.ppm
+./run.sh play-tui -- 'roms/tilt_no_network_unrom_(E).nes'     # live terminal frontend
+./run.sh play -- 'roms/tilt_no_network_unrom_(E).nes'         # headless, writes frame.ppm
 ```
 
 `play-tui` needs a real terminal (a TTY): run it in a terminal, not a pipe.

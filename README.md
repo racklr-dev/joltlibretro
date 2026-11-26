@@ -5,12 +5,23 @@ over `jolt.ffi`, the way the canonical ffi-examples do.
 
 Here's an example of "Super Tilt Bros" being played in a TUI using Jolt
 
-
-
 https://github.com/user-attachments/assets/3c1a7940-8231-4fd8-a24e-1e76046d7713
 
+## Quick start
 
+```sh
+./install.sh   # one step: jolt, cores + ROM, smoke test
+./run.sh       # play Super Tilt Bro. in the terminal (no args)
+```
 
+`install.sh` is idempotent: it checks `jolt` is installed (and offers to
+install it in one keystroke if not), downloads the two prebuilt libretro cores
+(gambatte + quicknes) from the libretro buildbot, downloads the free WTFPL
+Super Tilt Bro. ROM from the official site, and smoke-tests the core.
+
+`./run.sh` with no arguments starts the bundled game in the terminal. TUI keys:
+arrows = dpad, `z`/`a` = B (special), `x`/`s` = A (attack), Enter = Start,
+Backspace = Select, `q`/Ctrl-C = quit.
 
 ## Layout
 
@@ -22,21 +33,22 @@ https://github.com/user-attachments/assets/3c1a7940-8231-4fd8-a24e-1e76046d7713
 ## Running
 
 ```sh
-./run.sh smoke
-./run.sh play -- roms/foo.nes          # headless, writes frame.ppm
-./run.sh play-tui -- roms/foo.nes      # live terminal frontend
+./run.sh                           # play the bundled Super Tilt Bro. ROM
+./run.sh smoke                     # load the core, print system info, no ROM
+./run.sh play -- roms/foo.nes      # headless, writes frame.ppm
+./run.sh play-tui -- roms/foo.nes  # live terminal frontend
 ```
 
 `run.sh` points `ld.so` at a nix gcc `libstdc++` (the buildbot core links
-libstdc++.so.6) and sets `TERM=xterm` for the TUI; it expects `jolt` at
-`~/.local/bin/jolt`.
+libstdc++.so.6), sets `TERM=xterm` for the TUI, and exports
+`JOLT_LIBRETRO_HOME` so cores resolve from the repo's `cores/` directory. It
+expects `jolt` on your PATH (or at `~/.local/bin/jolt`).
 
 ## Cores and ROMs
 
 The example game is Super Tilt Bros: see `docs/super-tilt-bro.md` for the ROM,
 run command, keys and controls.
 
-`cores/` and `roms/` are gitignored. `deps.edn` declares the core with an
-absolute path local to the machine that built it - edit the `:jolt/native`
-entry to point at your own core (e.g. `gambatte_libretro.so`,
-`quicknes_libretro.so`).
+`cores/` and `roms/` are gitignored; `install.sh` populates them. Cores are
+dlopen'd at runtime from `$JOLT_LIBRETRO_HOME/cores`, so the repo carries no
+machine-local paths - a fresh clone works after `./install.sh`.

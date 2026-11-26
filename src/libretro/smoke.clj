@@ -2,13 +2,14 @@
 ;;
 ;;   jolt smoke
 ;;
-;; Proves the FFI plumbing: the :jolt/native dlopen, defcfn resolution, a
-;; by-pointer struct write (retro_get_system_info) and :pointer/:bool field
+;; Proves the FFI plumbing: runtime dlopen via load-core, symbol binding,
+;; a by-pointer struct write (retro_get_system_info) and :pointer/:bool field
 ;; reads, plus a minimal environment callback (the core calls it during
 ;; retro_init, so it must be registered first or init faults on the NULL fn).
 (ns libretro.smoke
   (:require [jolt.ffi :as ffi]
-            [libretro.core :as core]))
+            [libretro.core :as core]
+            [libretro.cores :as cores]))
 
 (def ^:const SET-PIXEL-FORMAT 10)
 (def ^:const GET-CAN-DUPE 3)
@@ -27,17 +28,17 @@
 
 (defn -main
   [& _]
-  (let [api (core/retro-api-version)]
-    (println "retro_api_version:" api))
+  (let [c (cores/load-gambatte)]
+    (println "retro_api_version:" ((:api-version c)))
 
-  (core/retro-set-environment environment-cb)
-  (core/retro-init)
-  (let [info (core/read-system-info)]
-    (println "library_name:" (:library-name info))
-    (println "library_version:" (:library-version info))
-    (println "valid_extensions:" (:valid-extensions info))
-    (println "need_fullpath:" (:need-fullpath info))
-    (println "block_extract:" (:block-extract info)))
-  (core/retro-deinit)
-  (ffi/free-callable environment-cb)
-  (println "SMOKE OK"))
+    ((:set-environment c) environment-cb)
+    ((:init c))
+    (let [info (core/read-system-info (:get-system-info c))]
+      (println "library_name:" (:library-name info))
+      (println "library_version:" (:library-version info))
+      (println "valid_extensions:" (:valid-extensions info))
+      (println "need_fullpath:" (:need-fullpath info))
+      (println "block_extract:" (:block-extract info)))
+    ((:deinit c))
+    (ffi/free-callable environment-cb)
+    (println "SMOKE OK")))

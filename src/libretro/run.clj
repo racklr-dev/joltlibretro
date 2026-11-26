@@ -16,10 +16,9 @@
             [libretro.cores :as cores]))
 
 ;; --- active core ------------------------------------------------------------
-;; The engine drives whichever core map is current: the declared core
-;; (gambatte) by default, or a runtime-loaded core (quicknes) chosen by ROM
-;; extension in setup!.
-(def current-core (atom cores/declared-core))
+;; The engine drives whichever core map is current; core-for-rom loads it
+;; lazily in setup! (gambatte by default, quicknes for .nes).
+(def current-core (atom nil))
 
 (defn core-call
   "Call entry point k on the active core."
@@ -27,11 +26,11 @@
   (apply (k @current-core) args))
 
 (defn core-for-rom
-  "Pick the core for a ROM path: .nes -> runtime quicknes, else declared."
+  "Load the core for a ROM path: .nes -> quicknes, else gambatte."
   [rom]
   (if (str/ends-with? (str/lower-case rom) ".nes")
-    (cores/load-quicknes cores/quicknes-path)
-    cores/declared-core))
+    (cores/load-quicknes)
+    (cores/load-gambatte)))
 
 (defn log
   "Diagnostic to stderr, keeping stdout clean for a TUI/ANSI sink. Flushes so

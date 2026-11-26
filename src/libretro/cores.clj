@@ -1,10 +1,8 @@
 ;; One map per core, each key a callable for one retro_* entry point, so
-;; the engine (libretro.run) is core-agnostic. The DECLARED :jolt/native core
-;; (gambatte, from deps.edn) is reached through libretro.core's defcfns, which
-;; resolve against that handle. Any other core is loaded at RUNTIME with
-;; ffi/load-library and its symbols are reached with ffi/find-symbol + ffi/
-;; pointer-fn - defcfn binds by symbol NAME, so two cores exporting the same
-;; retro_* symbols cannot both be declared.
+;; the engine (libretro.run) is core-agnostic. Every core is dlopen'd at
+;; RUNTIME by load-core: defcfn binds a symbol by NAME, so two cores exporting
+;; the same retro_* symbols cannot both be declared - runtime loading keeps the
+;; repo portable (no :jolt/native entry, no machine-local paths).
 ;;
 ;; Key set: :api-version :set-environment :set-video-refresh :set-audio-sample
 ;; :set-audio-sample-batch :set-input-poll :set-input-state :init :deinit
@@ -13,32 +11,27 @@
   (:require [jolt.ffi :as ffi]
             [libretro.core :as core]))
 
-;; --- the declared core (gambatte) -------------------------------------------
-(def declared-core
-  {:api-version            core/retro-api-version
-   :set-environment        core/retro-set-environment
-   :set-video-refresh      core/retro-set-video-refresh
-   :set-audio-sample       core/retro-set-audio-sample
-   :set-audio-sample-batch core/retro-set-audio-sample-batch
-   :set-input-poll         core/retro-set-input-poll
-   :set-input-state        core/retro-set-input-state
-   :init                   core/retro-init
-   :deinit                 core/retro-deinit
-   :get-system-info        core/retro-get-system-info
-   :get-av-info            core/retro-get-system-av-info
-   :load-game              core/retro-load-game
-   :run                    core/retro-run
-   :unload-game            core/retro-unload-game})
+;; --- core location ----------------------------------------------------------
+;; All paths resolve from JOLT_LIBRETRO_HOME (exported by run.sh / install.sh
+;; as the repo root), falling back to the current directory for direct runs.
+(def repo-home
+  (or (System/getenv "JOLT_LIBRETRO_HOME")
+      (System/getProperty "user.dir")))
 
-;; --- a runtime core (quicknes) ---------------------------------------------
-(def quicknes-path
-  "/home/jm/projects/jolt/jolt-libretro/cores/quicknes_libretro.so")
+(defn core-path
+  "Absolute path to a core .so inside <repo>/cores/."
+  [filename]
+  (str repo-home "/cores/" filename))
 
-(defn load-quicknes
-  "dlopen the quicknes core and bind each retro_* symbol into a core map.
+(def gambatte-path (core-path "gambatte_libretro.so"))
+(def quicknes-path (core-path "quicknes_libretro.so"))
+
+;; --- load-core --------------------------------------------------------------
+(defn load-core
+  "dlopen a libretro core and bind each retro_* symbol into a core map.
   ffi/load-library answers {:path ...} (not a raw handle); ffi/find-symbol
-  takes that map. The signature literals mirror libretro.core's defcfns (incl.
-  :blocking on load-game and run, which call back into jolt)."
+  takes that map. The signature literals are the libretro ABI (incl. :blocking
+  on load-game and run, which call back into jolt)."
   [path]
   (let [lib (ffi/load-library path)
         s (fn [name]
@@ -89,3 +82,13 @@
      :unload-game
      (let [f (ffi/pointer-fn [] :void)]
        (fn [] (f (s "retro_unload_game"))))}))
+
+(defn load-gambatte
+  "dlopen the gambatte core (Game Boy / Color) into a core map."
+  []
+  (load-core gambatte-path))
+
+(defn load-quicknes
+  "dlopen the quicknes core (NES) into a core map."
+  []
+  (load-core quicknes-path))
