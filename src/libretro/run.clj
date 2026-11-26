@@ -1,0 +1,348 @@
+;; libretro frontend engine: load a core+ROM, run frames into a sink.
+;;
+;;   jolt run -- <rom> [frames]      ; headless: dump last frame as P6 PPM
+;;   jolt play-tui -- <rom>          ; live terminal frontend (libretro.tui)
+;;
+;; Registers the six retro_set_* callbacks, drives retro_load_game and a
+;; retro_run loop, decodes whatever pixel format the core announces via
+;; RETRO_ENVIRONMENT_SET_PIXEL_FORMAT into an RGB framebuffer, and hands each
+;; frame to a sink. Sinks are display-agnostic: PPM (here), the ANSI terminal
+;; (libretro.tui), later GIF/SDL/VNC.
+(ns libretro.run
+  (:require [clojure.string :as str]
+            [jolt.ffi :as ffi]
+            [jolt.fs :as fs]
+            [libretro.core :as core]
+            [libretro.cores :as cores]))
+
+;; --- active core ------------------------------------------------------------
+;; The engine drives whichever core map is current: the declared core
+;; (gambatte) by default, or a runtime-loaded core (quicknes) chosen by ROM
+;; extension in setup!.
+(def current-core (atom cores/declared-core))
+
+(defn core-call
+  "Call entry point k on the active core."
+  [k & args]
+  (apply (k @current-core) args))
+
+(defn core-for-rom
+  "Pick the core for a ROM path: .nes -> runtime quicknes, else declared."
+  [rom]
+  (if (str/ends-with? (str/lower-case rom) ".nes")
+    (cores/load-quicknes cores/quicknes-path)
+    cores/declared-core))
+
+(defn log
+  "Diagnostic to stderr, keeping stdout clean for a TUI/ANSI sink. Flushes so
+  the line reaches the terminal (or a redirect file) before a native crash."
+  [& xs]
+  (binding [*out* *err*]
+    (apply println xs)
+    (flush)))
+
+;; --- native stdout hygiene --------------------------------------------------
+;; The core printf's diagnostics to fd 1 (stdout); keep stdout pure so the ANSI
+;; frame stream is not polluted. libc symbols resolve from the process-global
+;; namespace even though the core is the declared :jolt/native handle.
+(ffi/defcfn c-dup "dup" [:int] :int)
+(ffi/defcfn c-dup2 "dup2" [:int :int] :int)
+(ffi/defcfn c-close "close" [:int] :int)
+(ffi/defcfn c-fflush "fflush" [:pointer] :int)
+
+(defn call-with-core-output-quiet
+  "Run thunk with fd 1 (stdout) pointing at fd 2 (stderr), so the native core's
+  printf diagnostics land on stderr, not in the frame on stdout."
+  [thunk]
+  (let [saved (c-dup 1)]
+    (when (neg? saved)
+      (throw (ex-info "dup(1) failed" {:errno (ffi/errno)})))
+    (try
+      (c-dup2 2 1)
+      (thunk)
+      (finally
+        ;; Flush the C stdio buffer while fd 1 still points at stderr, so the
+        ;; core's buffered printf diagnostics don't leak to stdout at exit.
+        (c-fflush ffi/null)
+        (c-dup2 saved 1)
+        (c-close saved)))))
+
+;; --- environment commands ---------------------------------------------------
+(def ^:const RETRO-ENVIRONMENT-SET-PIXEL-FORMAT 10)
+(def ^:const RETRO-ENVIRONMENT-GET-CAN-DUPE 3)
+
+;; libretro joypad device + button ids (libretro.h)
+(def ^:const RETRO-DEVICE-JOYPAD 1)
+(def ^:const JOYPAD-B 0)
+(def ^:const JOYPAD-Y 1)
+(def ^:const JOYPAD-SELECT 2)
+(def ^:const JOYPAD-START 3)
+(def ^:const JOYPAD-UP 4)
+(def ^:const JOYPAD-DOWN 5)
+(def ^:const JOYPAD-LEFT 6)
+(def ^:const JOYPAD-RIGHT 7)
+(def ^:const JOYPAD-A 8)
+(def ^:const JOYPAD-X 9)
+(def ^:const JOYPAD-L 10)
+(def ^:const JOYPAD-R 11)
+
+;; 0 = 0RGB1555 (default), 1 = XRGB8888, 2 = RGB565. Set by the core during
+;; retro_load_game; read by video-refresh to size rows and by the decoder.
+(def pixel-format (atom 0))
+
+;; Environment commands already seen, so the per-frame stderr log prints each
+;; unknown command once instead of every frame (quicknes re-asks 15/17 each run).
+(def env-cmds-seen (atom #{}))
+
+;; --- pixel decode -----------------------------------------------------------
+(defn scale5 [v] (bit-or (bit-shift-left v 3) (bit-shift-right v 2)))
+(defn scale6 [v] (bit-or (bit-shift-left v 2) (bit-shift-right v 4)))
+
+(defn decode-pixel
+  "One [r g b] triple from rowdata at column col, for the active format."
+  [fmt bpp rowdata col]
+  (let [o (* col bpp)]
+    (case fmt
+      1 ;; XRGB8888, little-endian: b g r x
+      [(aget rowdata (+ o 2)) (aget rowdata (+ o 1)) (aget rowdata o)]
+      2 ;; RGB565: rrrrr gggggg bbbbb
+      (let [p (bit-or (aget rowdata o) (bit-shift-left (aget rowdata (inc o)) 8))]
+        [(scale5 (bit-and (bit-shift-right p 11) 31))
+         (scale6 (bit-and (bit-shift-right p 5) 63))
+         (scale5 (bit-and p 31))])
+      ;; 0 = 0RGB1555: 0 rrrrr ggggg bbbbb
+      (let [p (bit-or (aget rowdata o) (bit-shift-left (aget rowdata (inc o)) 8))]
+        [(scale5 (bit-and (bit-shift-right p 10) 31))
+         (scale5 (bit-and (bit-shift-right p 5) 31))
+         (scale5 (bit-and p 31))]))))
+
+;; --- environment callback ---------------------------------------------------
+(defn environment
+  "retro_environment_t: bool (*)(unsigned cmd, void *data)."
+  [cmd data]
+  (cond
+    ;; The core announces the pixel format it will render in; accept it.
+    (= cmd RETRO-ENVIRONMENT-SET-PIXEL-FORMAT)
+    (do (reset! pixel-format (ffi/read data :uint))
+        (log "[env] SET_PIXEL_FORMAT" @pixel-format)
+        true)
+
+    ;; gambatte REQUIRES frame duping: it returns false from retro_load_game
+    ;; if this is not answered true. data is a bool* we must set.
+    (= cmd RETRO-ENVIRONMENT-GET-CAN-DUPE)
+    (do (ffi/write data :bool true)
+        true)
+
+    :else
+    (do (when (and (< cmd 100)
+                   (not (contains? @env-cmds-seen cmd)))
+          (swap! env-cmds-seen conj cmd)
+          (log "[env] cmd" cmd))  ; log each unknown command once
+        false)))
+
+(def environment-cb
+  (ffi/foreign-callable environment [:uint :pointer] :bool :collect-safe))
+
+;; --- video callback ---------------------------------------------------------
+;; The framebuffer is the current frame, decoded to a flat RGB byte-array
+;; (3*w*h bytes). The decode happens here, inside the callback, because the
+;; core's `data` pointer is only valid for the duration of the call.
+(def framebuffer (atom nil))
+
+(defn video-refresh
+  "retro_video_refresh_t: void (*)(const void *data, unsigned width,
+  unsigned height, size_t pitch)."
+  [data width height pitch]
+  (if (or (nil? data) (ffi/null? data))
+    ;; NULL data = the core duplicated the previous frame (we answered
+    ;; GET_CAN_DUPE true). Keep the framebuffer as-is; reading address 0
+    ;; would segfault the process.
+    (log "[video] NULL frame (dupe)" width "x" height)
+    (let [bpp (case @pixel-format 1 4 2)
+          rowbytes (* width bpp)
+          fmt @pixel-format
+          rgb (byte-array (* 3 width height))]
+    (dotimes [row height]
+      (let [rowdata (ffi/read-array data :uint8 rowbytes (* row pitch))]
+        (dotimes [col width]
+          (let [[r g b] (decode-pixel fmt bpp rowdata col)
+                i (* 3 (+ (* row width) col))]
+            (aset rgb i r)
+            (aset rgb (+ i 1) g)
+            (aset rgb (+ i 2) b)))))
+    (reset! framebuffer {:width width :height height :rgb rgb}))))
+
+(def video-cb
+  (ffi/foreign-callable video-refresh [:pointer :uint :uint :ulong] :void :collect-safe))
+
+;; --- input callbacks --------------------------------------------------------
+;; The frontend owns the live button set; retro_input_state reports it to the
+;; core on demand. libretro.tui (or any other input source) resets/adds ids.
+(def keys-down (atom #{}))
+
+(defn input-poll [] nil)
+(def input-poll-cb
+  (ffi/foreign-callable input-poll [] :void :collect-safe))
+
+(defn input-state
+  "retro_input_state_t: int16_t (*)(port, device, index, id)."
+  [port device _index id]
+  (if (and (zero? port) (= device RETRO-DEVICE-JOYPAD) (contains? @keys-down id))
+    1
+    0))
+(def input-state-cb
+  (ffi/foreign-callable input-state [:uint :uint :uint :uint] :int16 :collect-safe))
+
+;; --- audio callbacks --------------------------------------------------------
+;; No sound device on this host, but the path is wired: audio-batch counts the
+;; interleaved int16 frames the core pushes. A sink (WAV, or a real device
+;; later) consumes the same callback.
+(def audio-frames (atom 0))
+
+(defn audio-sample
+  "retro_audio_sample_t: void (*)(int16_t left, int16_t right)."
+  [_left _right] nil)
+(def audio-sample-cb
+  (ffi/foreign-callable audio-sample [:int16 :int16] :void :collect-safe))
+
+(defn audio-batch
+  "retro_audio_sample_batch_t: size_t (*)(const int16_t *data, size_t frames).
+  Return frames to signal the core can advance its ring buffer."
+  [_data frames]
+  (swap! audio-frames + frames)
+  frames)
+(def audio-batch-cb
+  (ffi/foreign-callable audio-batch [:pointer :ulong] :ulong :collect-safe))
+
+;; --- loading ----------------------------------------------------------------
+(defn load-game
+  "retro_load_game(&info). Cores with need_fullpath=false take the ROM bytes
+  in memory; need_fullpath=true cores take the path instead."
+  [rom-path]
+  (let [rom (fs/read-all-bytes rom-path)
+        n (count rom)
+        need-fullpath (ffi/with-layout [si core/system-info-t]
+                        (core-call :get-system-info si)
+                        (ffi/read-field si core/system-info-t :need-fullpath))
+        call (fn [gi]
+               (let [ok (core-call :load-game gi)]
+                 (log "retro_load_game:" ok)
+                 ok))]
+    (if need-fullpath
+      (ffi/with-c-string [p rom-path]
+        (ffi/with-layout [gi core/game-info-t]
+          (ffi/write-field gi core/game-info-t :path p)
+          (ffi/write-field gi core/game-info-t :data ffi/null)
+          (ffi/write-field gi core/game-info-t :size n)
+          (ffi/write-field gi core/game-info-t :meta ffi/null)
+          (call gi)))
+      (ffi/with-alloc [buf n]
+        (ffi/write-array buf rom)
+        (ffi/with-layout [gi core/game-info-t]
+          (ffi/write-field gi core/game-info-t :path ffi/null)
+          (ffi/write-field gi core/game-info-t :data buf)
+          (ffi/write-field gi core/game-info-t :size n)
+          (ffi/write-field gi core/game-info-t :meta ffi/null)
+          (call gi))))))
+
+;; --- system AV info ---------------------------------------------------------
+;; struct retro_system_av_info { retro_game_geometry geometry; retro_system_timing timing; }
+;; geometry: u32 base_width/height/max_width/max_height + float aspect_ratio (20 bytes, 4-aligned)
+;; timing:   double fps, double sample_rate (8-aligned, so placed at offset 24)
+(def av-info-t
+  (ffi/layout [:struct [[:base-width :uint]
+                        [:base-height :uint]
+                        [:max-width :uint]
+                        [:max-height :uint]
+                        [:aspect-ratio :float]
+                        [:fps :double]
+                        [:sample-rate :double]]]))
+
+(defn read-av-info
+  "retro_get_system_av_info(&info) as a map; fps and sample-rate are doubles."
+  []
+  (ffi/with-layout [av av-info-t]
+    (core-call :get-av-info av)
+    {:base-width   (ffi/read-field av av-info-t :base-width)
+     :base-height  (ffi/read-field av av-info-t :base-height)
+     :max-width    (ffi/read-field av av-info-t :max-width)
+     :max-height   (ffi/read-field av av-info-t :max-height)
+     :aspect-ratio (ffi/read-field av av-info-t :aspect-ratio)
+     :fps          (ffi/read-field av av-info-t :fps)
+     :sample-rate  (ffi/read-field av av-info-t :sample-rate)}))
+
+;; --- lifecycle --------------------------------------------------------------
+(def callbacks
+  [environment-cb video-cb audio-sample-cb audio-batch-cb input-poll-cb input-state-cb])
+
+(defn setup!
+  "Pick the core for the ROM, register callbacks, retro_init, load. Returns
+  load-game's bool."
+  [rom]
+  (reset! current-core (core-for-rom rom))
+  (call-with-core-output-quiet
+    (fn []
+      (core-call :set-environment environment-cb)
+      (core-call :set-video-refresh video-cb)
+      (core-call :set-audio-sample audio-sample-cb)
+      (core-call :set-audio-sample-batch audio-batch-cb)
+      (core-call :set-input-poll input-poll-cb)
+      (core-call :set-input-state input-state-cb)
+      (core-call :init)
+      (load-game rom))))
+
+(defn teardown!
+  "Unload the game, deinit the core, free the callables. Safe to call once."
+  []
+  (call-with-core-output-quiet
+    (fn []
+      (core-call :unload-game)
+      (core-call :deinit)))
+  (doseq [cb callbacks]
+    (ffi/free-callable cb))
+  (log "[audio] frames pushed:" @audio-frames)
+  nil)
+
+;; --- frame pump -------------------------------------------------------------
+(defn run-frames!
+  "Drive retro_run; call (sink frame i) after each frame. With n, stop after n
+  frames. Without n, run until sink returns false."
+  [n sink]
+  (if n
+    (dotimes [i n]
+      (core-call :run)
+      (sink @framebuffer i))
+    (loop [i 0]
+      (core-call :run)
+      (if (sink @framebuffer i)
+        (recur (inc i))
+        nil))))
+
+;; --- PPM sink --------------------------------------------------------------
+(defn write-ppm
+  "Decode the captured frame into a binary P6 PPM at path."
+  [frame path]
+  (when-not frame
+    (throw (ex-info "no frame captured" {})))
+  (let [{:keys [width height rgb]} frame
+        hdr (bytes (map int (str "P6\n" width " " height "\n255\n")))
+        out (byte-array (+ (count hdr) (count rgb)))]
+    (dotimes [i (count hdr)] (aset out i (aget hdr i)))
+    (dotimes [i (count rgb)] (aset out (+ (count hdr) i) (aget rgb i)))
+    (fs/write-bytes path out)
+    (log "wrote" path (str width "x" height))))
+
+;; --- main -------------------------------------------------------------------
+(defn -main
+  [& args]
+  (let [rom (first args)
+        frames (or (some-> (second args) parse-long) 180)]
+    (when-not rom
+      (log "usage: jolt run -- <rom> [frames]")
+      (System/exit 1))
+    (if (setup! rom)
+      (do (run-frames! frames (fn [frame i] nil))
+          (write-ppm @framebuffer "frame.ppm"))
+      (log "load failed"))
+    (teardown!)
+    (log "RUN OK")))

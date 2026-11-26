@@ -1,0 +1,6 @@
+cores/*.so
+roms/
+*.ppm
+*.png
+hs_err_pid*.log
+*.log
