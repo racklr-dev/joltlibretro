@@ -30,7 +30,7 @@
   disc images -> flycast, anything else -> gambatte."
   [rom]
   (let [lc (str/lower-case rom)
-        dc? (some #(str/ends-with? lc %) [".cdi" ".gdi" ".chd" ".cue" ".m3u"])]
+        dc? (some #(str/ends-with? lc %) [".cdi" ".gdi" ".chd" ".cue" ".m3u" ".elf" ".lst"])]
     (cond
       (str/ends-with? lc ".nes") (cores/load-quicknes)
       dc? (cores/load-flycast)
