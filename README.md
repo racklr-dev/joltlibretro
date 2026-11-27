@@ -37,6 +37,8 @@ Backspace = Select, `q`/Ctrl-C = quit.
 ./run.sh smoke                     # load the core, print system info, no ROM
 ./run.sh play -- roms/foo.nes      # headless, writes frame.ppm
 ./run.sh play-tui -- roms/foo.nes  # live terminal frontend
+./run.sh play-gl -- roms/foo.nes   # Gtk3 window (needs a display, or Xvfb)
+./run.sh play-gl -- roms/foo.nes 10 --readback frame-gl.ppm   # headless readback
 ```
 
 `run.sh` points `ld.so` at a nix gcc `libstdc++` (the buildbot core links

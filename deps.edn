@@ -13,4 +13,6 @@
          play     {:doc "load a ROM and run frames to a PPM framebuffer"
                    :main-opts ["-m" "libretro.run"]}
          play-tui {:doc "live terminal frontend: ANSI half-block animation + keys"
-                   :main-opts ["-m" "libretro.tui"]}}}
+                   :main-opts ["-m" "libretro.tui"]}
+         play-gl  {:doc "Gtk3+GtkGLArea window frontend (software texture path)"
+                   :main-opts ["-m" "libretro.gl"]}}}
