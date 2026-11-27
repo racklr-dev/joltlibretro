@@ -92,6 +92,16 @@ say "smoke test (load gambatte core)..."
 say "smoke test (load flycast core)..."
 ./run.sh flycast-smoke
 
-say "ready. Play in a terminal:"
-printf '\n    ./run.sh\n\n'
+# --- one command to play from anywhere ---------------------------------------
+JOLT_PLAY_LINK="$HOME/.local/bin/jolt-play"
+mkdir -p "$HOME/.local/bin"
+if [ ! -e "$JOLT_PLAY_LINK" ] && [ ! -L "$JOLT_PLAY_LINK" ]; then
+  ln -s "$(pwd)/jolt-play" "$JOLT_PLAY_LINK"
+  say "linked $JOLT_PLAY_LINK"
+else
+  say "jolt-play on PATH: $JOLT_PLAY_LINK"
+fi
+
+say "ready. Play from any directory:"
+printf '\n    jolt-play\n\n'
 printf 'Keys: arrows=dpad  z/a=B(special)  x/s=A(attack)  Enter=Start  Backspace=Select  q=quit\n'

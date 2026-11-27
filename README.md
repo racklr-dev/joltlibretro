@@ -10,13 +10,13 @@ https://github.com/user-attachments/assets/3c1a7940-8231-4fd8-a24e-1e76046d7713
 ## Quick start
 
 ```sh
-./install.sh   # one step: jolt, cores + ROM, smoke test
-./run.sh       # play Super Tilt Bro. in the terminal (no args)
+./install.sh   # one step: jolt, cores + ROM, smoke test, links jolt-play
+jolt-play      # play Super Tilt Bro. in the terminal, from any directory
 ```
 
 `install.sh` is idempotent: it checks `jolt` is installed (and offers to
-install it in one keystroke if not), downloads the two prebuilt libretro cores
-(gambatte + quicknes) from the libretro buildbot, downloads the free WTFPL
+install it in one keystroke if not), downloads the three prebuilt libretro cores
+(gambatte, quicknes, flycast) from the libretro buildbot, downloads the free WTFPL
 Super Tilt Bro. ROM from the official site, and smoke-tests the core.
 
 `./run.sh` with no arguments starts the bundled game in the terminal. TUI keys:
@@ -37,6 +37,7 @@ Backspace = Select, `q`/Ctrl-C = quit.
 
 ```sh
 ./run.sh                           # play the bundled Super Tilt Bro. ROM
+jolt-play                          # same, from any directory (linked by install.sh)
 ./run.sh smoke                     # load the core, print system info, no ROM
 ./run.sh play -- roms/foo.nes      # headless, writes frame.ppm
 ./run.sh play-tui -- roms/foo.nes  # live terminal frontend

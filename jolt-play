@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# jolt-play — one command to fun with jolt-libretro.
+#
+#   jolt-play                    play the bundled Super Tilt Bro. in your terminal
+#   jolt-play path/to/game.nes   any NES/GB ROM; the core is chosen for you (TUI)
+#   jolt-play --gl [ROM]         windowed play (needs a display, or Xvfb)
+#   jolt-play --list             what's bundled, and how to play more
+#   jolt-play --install          (re)fetch cores + bundled game
+#
+# ./install.sh links this into ~/.local/bin/jolt-play, so it runs from any
+# directory. It is pure glue over ./run.sh: every env fix (TERM, libstdc++,
+# jolt discovery) lives there, not here.
+set -euo pipefail
+
+say()  { printf '\033[1;36m=>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;31m!\033[0m %s\n' "$*" >&2; }
+
+# --- home: the jolt-libretro checkout/install this script lives in -----------
+resolve_home() {
+  if [ -n "${JOLT_LIBRETRO_HOME:-}" ]; then
+    printf '%s\n' "$JOLT_LIBRETRO_HOME"
+    return
+  fi
+  local self d
+  self="$(readlink -f "${BASH_SOURCE[0]:-$0}" 2>/dev/null || printf '%s' "$0")"
+  d="$(cd "$(dirname "$self")" 2>/dev/null && pwd)"
+  if [ -f "$d/deps.edn" ]; then printf '%s\n' "$d"; else printf '%s\n' "$(dirname "$d")"; fi
+}
+
+HOME_DIR="$(resolve_home)"
+if [ ! -f "$HOME_DIR/deps.edn" ]; then
+  warn "could not find jolt-libretro (JOLT_LIBRETRO_HOME unset, no deps.edn beside jolt-play)"
+  exit 1
+fi
+cd "$HOME_DIR"
+export JOLT_LIBRETRO_HOME="$HOME_DIR"
+
+# --- jolt runtime ------------------------------------------------------------
+JOLT_BIN="$(command -v jolt 2>/dev/null || true)"
+[ -n "$JOLT_BIN" ] || JOLT_BIN="$HOME/.local/bin/jolt"
+if [ ! -x "$JOLT_BIN" ]; then
+  warn "jolt not found on PATH or at ~/.local/bin/jolt. Install it once with:"
+  printf '  curl -sL https://raw.githubusercontent.com/jolt-lang/jolt/main/install | bash\n' >&2
+  exit 1
+fi
+
+# --- first-run bootstrap (complete install, idempotent) -----------------------
+ROM='roms/tilt_no_network_unrom_(E).nes'
+BUNDLED='roms/super-tilt-bro.nes'
+need_fetch=0
+for so in cores/gambatte_libretro.so cores/quicknes_libretro.so cores/flycast_libretro.so; do
+  [ -s "$so" ] || need_fetch=1
+done
+{ [ -s "$ROM" ] || [ -s "$BUNDLED" ]; } || need_fetch=1
+if [ "$need_fetch" -eq 1 ]; then
+  say "first run: fetching cores + the bundled game (one time)…"
+  ./install.sh
+fi
+[ -s "$BUNDLED" ] || BUNDLED="$ROM"
+
+usage() {
+  cat <<'EOF'
+jolt-play — one command to fun with jolt-libretro
+
+  jolt-play                    play the bundled Super Tilt Bro. in your terminal
+  jolt-play GAME.nes           any NES/GB ROM — the core is chosen for you (TUI)
+  jolt-play --gl [ROM]         windowed play (needs a display; or run under Xvfb)
+  jolt-play --list             what's bundled, and how to play more
+  jolt-play --install          (re)fetch the cores + bundled game
+
+TUI keys: arrows=dpad  z/a=B(special)  x/s=A(attack)  Enter=Start  Backspace=Select  q=quit
+EOF
+}
+
+list_games() {
+  cat <<'EOF'
+Playable now (bundled, free):
+  • Super Tilt Bro. (NES)          jolt-play
+
+Any ROM you already have works too:
+  jolt-play path/to/game.nes       NES / Game Boy — core auto-detected (TUI)
+  jolt-play --gl path/to/game.nes  windowed play
+
+Everything else:
+  jolt-play --install              re-fetch cores + bundled game
+  ./run.sh smoke                   quick core self-test
+EOF
+}
+
+case "${1:-}" in
+  "" )                 exec ./run.sh ;;
+  --install | install ) exec ./install.sh ;;
+  --list | list )       list_games; exit 0 ;;
+  -h | --help | help )  usage; exit 0 ;;
+  --gl )
+    shift
+    if [ "$#" -eq 0 ]; then set -- "$BUNDLED"; fi
+    exec ./run.sh play-gl -- "$@" ;;
+  -* )
+    warn "unknown option: ${1} (try: jolt-play --help)"
+    exit 1 ;;
+  * )
+    exec ./run.sh play-tui -- "$@" ;;
+esac
