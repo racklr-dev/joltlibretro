@@ -59,6 +59,8 @@
 (deflibfn gtk-gl-area-get-error gtk-lib "gtk_gl_area_get_error" [:pointer] :pointer)
 (deflibfn gtk-events-pending gtk-lib "gtk_events_pending" [] :bool)
 (deflibfn gtk-main-iteration-do gtk-lib "gtk_main_iteration_do" [:bool] :bool :blocking)
+(deflibfn gtk-widget-get-allocated-width gtk-lib "gtk_widget_get_allocated_width" [:pointer] :int)
+(deflibfn gtk-widget-get-allocated-height gtk-lib "gtk_widget_get_allocated_height" [:pointer] :int)
 (deflibfn gtk-widget-destroy gtk-lib "gtk_widget_destroy" [:pointer] :void :blocking)
 (deflibfn g-signal-connect-data gtk-lib "g_signal_connect_data" [:pointer :string :pointer :pointer :pointer :int] :ulong)
 (deflibfn g-signal-handler-disconnect gtk-lib "g_signal_handler_disconnect" [:pointer :ulong] :ulong)
@@ -121,14 +123,37 @@
 (def ^:const GL-LINK-STATUS 0x8B82)
 (def ^:const GL-TEXTURE0 0x84C0)
 
+;; GDK keyvals (gdkkeysyms.h) for keyboard->joypad.
+(def ^:const GDK-KEY-UP 0xff52)
+(def ^:const GDK-KEY-DOWN 0xff54)
+(def ^:const GDK-KEY-LEFT 0xff51)
+(def ^:const GDK-KEY-RIGHT 0xff53)
+(def ^:const GDK-KEY-RETURN 0xff0d)
+(def ^:const GDK-KEY-BACKSPACE 0xff08)
+(def ^:const GDK-KEY-ESCAPE 0xff1b)
+
 ;; --- state ------------------------------------------------------------------
 ;; One window per process; the immutable record fields are the sink config, the
 ;; live GL/GTK handles live in this atom, read through (:key @ctx).
 (defonce ctx (atom {:window nil :area nil :texture 0 :program 0 :vao 0
-                    :w 0 :h 0 :quit false :render-id 0 :destroy-id 0}))
+                    :w 0 :h 0 :quit false :render-id 0 :destroy-id 0
+                    :key-press-id 0 :key-release-id 0 :aspect 1.0}))
 
 (def gerror-t
   (ffi/layout [:struct [[:domain :uint] [:code :int] [:message :pointer]]]))
+
+;; GdkEventKey (gdkevents.h): keyval is the 6th field, offset 28 on x86-64.
+(def gdk-event-key-t
+  (ffi/layout [:struct [[:type :int]
+                        [:window :pointer]
+                        [:send-event :int8]
+                        [:time :uint]
+                        [:state :uint]
+                        [:keyval :uint]
+                        [:length :int]
+                        [:string :pointer]
+                        [:hardware-keycode :uint16]
+                        [:group :uint8]]]))
 
 (defn g-error-msg [err]
   (let [p (ffi/read-field err gerror-t :message)]
@@ -238,18 +263,43 @@
         (gl-tex-sub-image-2d GL-TEXTURE-2D 0 0 0 w h GL-RGB GL-UNSIGNED-BYTE buf)))
     (swap! ctx assoc :w w :h h)))
 
-(defn draw-frame! []
-  (let [w (:w @ctx) h (:h @ctx)]
-    (when (pos? w)
-      (gl-clear-color (float 0.0) (float 0.0) (float 0.0) (float 1.0))
-      (gl-clear GL-COLOR-BUFFER-BIT)
-      (gl-viewport 0 0 w h)
-      (gl-use-program (:program @ctx))
-      (gl-bind-vertex-array (:vao @ctx))
-      (gl-active-texture GL-TEXTURE0)
-      (gl-bind-texture GL-TEXTURE-2D (:texture @ctx))
-      (gl-draw-arrays GL-TRIANGLES 0 6)
-      (gl-flush))))
+;; --- viewport fitting -------------------------------------------------------
+(defn pos-or
+  "v if it is a positive number, else fallback (never throws)."
+  [v fallback]
+  (if (and (not (nil? v)) (pos? v)) v fallback))
+
+(defn fit-viewport
+  "Largest centered viewport of picture aspect ar inside an aw x ah window
+  allocation. Returns [x y vw vh]; pillarboxes when the window is wider than
+  the picture, letterboxes when taller."
+  [ar aw ah]
+  (when (and (pos? aw) (pos? ah) (pos? ar))
+    (let [win-ar (/ (double aw) (double ah))]
+      (if (>= win-ar ar)
+        (let [vh ah
+              vw (max 1 (Math/round (* ah ar)))]
+          [(quot (- aw vw) 2) 0 vw vh])
+        (let [vw aw
+              vh (max 1 (Math/round (/ aw ar)))]
+          [0 (quot (- ah vh) 2) vw vh])))))
+
+(defn draw-frame!
+  "Draw the current texture as a full-screen quad into the viewport rect
+  x y vw vh. Live sinks pass the fitted, centered rect (aspect preserved,
+  black letterbox from the full-window clear); capture! passes 0 0 w h so
+  readback stays pixel-exact."
+  [x y vw vh]
+  (when (and (pos? vw) (pos? vh))
+    (gl-clear-color (float 0.0) (float 0.0) (float 0.0) (float 1.0))
+    (gl-clear GL-COLOR-BUFFER-BIT)
+    (gl-viewport x y vw vh)
+    (gl-use-program (:program @ctx))
+    (gl-bind-vertex-array (:vao @ctx))
+    (gl-active-texture GL-TEXTURE0)
+    (gl-bind-texture GL-TEXTURE-2D (:texture @ctx))
+    (gl-draw-arrays GL-TRIANGLES 0 6)
+    (gl-flush)))
 
 ;; glReadPixels answers rows bottom-to-top; PPM wants top-to-bottom.
 (defn flip-rows [rgb w h]
@@ -268,7 +318,7 @@
         w (:w @ctx) h (:h @ctx)]
     (when (and area (pos? w))
       (gtk-gl-area-make-current area)
-      (draw-frame!)
+      (draw-frame! 0 0 w h)
       (gl-pixel-storei GL-PACK-ALIGNMENT 1)
       (gl-read-buffer GL-BACK)
       (let [n (* 3 w h)]
@@ -291,10 +341,51 @@
 (def destroy-cb-ptr
   (ffi/foreign-callable destroy-cb [:pointer :pointer] :void :collect-safe))
 
+;; --- keyboard ---------------------------------------------------------------
+;; Same layout as libretro.tui: arrows=dpad, z/a=B, x/s=A, Enter=Start,
+;; Backspace=Select, q/Escape=quit. keyval->joypad maps a GDK keyval to a
+;; run/JOYPAD-* id; the callbacks conj/disj it from run/keys-down so a held
+;; key stays held (GTK key-press repeats, which conj is idempotent against).
+(def keyval->joypad
+  {GDK-KEY-UP run/JOYPAD-UP
+   GDK-KEY-DOWN run/JOYPAD-DOWN
+   GDK-KEY-LEFT run/JOYPAD-LEFT
+   GDK-KEY-RIGHT run/JOYPAD-RIGHT
+   GDK-KEY-RETURN run/JOYPAD-START
+   GDK-KEY-BACKSPACE run/JOYPAD-SELECT
+   0x7a run/JOYPAD-B   ; z
+   0x78 run/JOYPAD-A   ; x
+   0x61 run/JOYPAD-B   ; a
+   0x73 run/JOYPAD-A}) ; s
+
+(defn key-press-cb [_widget event _user]
+  (let [kv (ffi/read-field event gdk-event-key-t :keyval)]
+    (cond
+      (or (= kv 0x71) (= kv GDK-KEY-ESCAPE))
+      (do (swap! ctx assoc :quit true) true)
+
+      (contains? keyval->joypad kv)
+      (do (swap! run/keys-down conj (get keyval->joypad kv)) true)
+
+      :else false)))
+
+(defn key-release-cb [_widget event _user]
+  (let [kv (ffi/read-field event gdk-event-key-t :keyval)]
+    (when (contains? keyval->joypad kv)
+      (swap! run/keys-down disj (get keyval->joypad kv)))
+    false))
+
+(def key-press-cb-ptr
+  (ffi/foreign-callable key-press-cb [:pointer :pointer :pointer] :bool :collect-safe))
+
+(def key-release-cb-ptr
+  (ffi/foreign-callable key-release-cb [:pointer :pointer :pointer] :bool :collect-safe))
+
 ;; --- sink -------------------------------------------------------------------
 (defn gl-start! []
   (reset! ctx {:window nil :area nil :texture 0 :program 0 :vao 0
-               :w 0 :h 0 :quit false :render-id 0 :destroy-id 0})
+               :w 0 :h 0 :quit false :render-id 0 :destroy-id 0
+               :key-press-id 0 :key-release-id 0 :aspect 1.0})
   (gtk-init ffi/null ffi/null)
   (let [win (gtk-window-new GTK-WINDOW-TOPLEVEL)
         area (gtk-gl-area-new)]
@@ -303,8 +394,11 @@
     (gtk-gl-area-set-required-version area 3 2)
     (gtk-container-add win area)
     (let [rid (g-signal-connect-data area "render" render-cb-ptr ffi/null ffi/null 0)
-          did (g-signal-connect-data win "destroy" destroy-cb-ptr ffi/null ffi/null 0)]
-      (swap! ctx assoc :window win :area area :render-id rid :destroy-id did))
+          did (g-signal-connect-data win "destroy" destroy-cb-ptr ffi/null ffi/null 0)
+          kp (g-signal-connect-data win "key-press-event" key-press-cb-ptr ffi/null ffi/null 0)
+          kr (g-signal-connect-data win "key-release-event" key-release-cb-ptr ffi/null ffi/null 0)]
+      (swap! ctx assoc :window win :area area :render-id rid :destroy-id did
+             :key-press-id kp :key-release-id kr))
     (gtk-widget-show-all win)
     ;; Realize the window + GL area so the default framebuffer gets its real
     ;; allocation; without this pump the area stays 1x1 and only one pixel
@@ -335,13 +429,16 @@
     (when-let [rgb (capture!)]
       (let [w (:w @ctx) h (:h @ctx)]
         (run/write-ppm {:width w :height h :rgb (flip-rows rgb w h)} readback))))
-  (let [{:keys [window area render-id destroy-id]} @ctx]
+  (let [{:keys [window area render-id destroy-id key-press-id key-release-id]} @ctx]
     (when window
       (when (pos? render-id) (g-signal-handler-disconnect area render-id))
       (when (pos? destroy-id) (g-signal-handler-disconnect window destroy-id))
+      (when (pos? key-press-id) (g-signal-handler-disconnect window key-press-id))
+      (when (pos? key-release-id) (g-signal-handler-disconnect window key-release-id))
       (gtk-widget-destroy window)))
-  (doseq [cb [render-cb-ptr destroy-cb-ptr]]
+  (doseq [cb [render-cb-ptr destroy-cb-ptr key-press-cb-ptr key-release-cb-ptr]]
     (ffi/free-callable cb))
+  (reset! run/keys-down #{})
   (reset! ctx nil))
 
 (defrecord GLWindowSink [readback frame-ms prev]
@@ -351,7 +448,14 @@
     (when frame
       (gtk-gl-area-make-current (:area @ctx))
       (upload-frame! frame)
-      (draw-frame!)
+      (let [area (:area @ctx)
+            aw (pos-or (gtk-widget-get-allocated-width area)
+                       (or (:disp-w @ctx) (:w @ctx)))
+            ah (pos-or (gtk-widget-get-allocated-height area)
+                       (or (:disp-h @ctx) (:h @ctx)))
+            [x y vw vh] (or (fit-viewport (double (pos-or (:aspect @ctx) 1.0)) aw ah)
+                            [0 0 aw ah])]
+        (draw-frame! x y vw vh))
       (gtk-gl-area-queue-render (:area @ctx))))
   (run/sink-poll! [this]
     (let [now (System/nanoTime)
@@ -372,18 +476,25 @@
                         (nth rest-args (inc i)))))
         frames (try (some-> (first rest-args) parse-long) (catch Throwable _ nil))
         readback (arg-after "--readback")
+        scale (or (some-> (arg-after "--scale") parse-long) 2)
         sink (->GLWindowSink readback (atom 16) (atom 0))]
     (when-not rom
-      (run/log "usage: jolt play-gl -- <rom> [frames] [--readback path]")
+      (run/log "usage: jolt play-gl -- <rom> [frames] [--readback path] [--scale N]")
       (System/exit 1))
     (if-not (run/setup! rom sink)
       (do (run/log "load failed")
           (System/exit 1))
       (try
         (let [av (run/read-av-info)
-              fps (or (:fps av) 60.0)]
-          (run/log "[av] fps" fps "geometry" (:base-width av) "x" (:base-height av))
-          (gtk-window-resize (:window @ctx) (:base-width av) (:base-height av))
+              fps (or (:fps av) 60.0)
+              bw (:base-width av) bh (:base-height av)
+              ar (let [a (some-> (:aspect-ratio av) double)]
+                   (if (and a (pos? a)) a (/ (double bw) (max 1.0 (double bh)))))
+              disp-w (max bw (* scale (Math/round (* bh ar))))
+              disp-h (* scale bh)]
+          (run/log "[av] fps" fps "geometry" bw "x" bh "aspect" ar "->" disp-w "x" disp-h)
+          (swap! ctx assoc :aspect ar :disp-w disp-w :disp-h disp-h)
+          (gtk-window-resize (:window @ctx) disp-w disp-h)
           (reset! (:frame-ms sink) (long (/ 1000.0 (max 1.0 (double fps)))))
           (run/run-frames! sink frames))
         (finally (run/teardown! sink))))

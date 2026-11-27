@@ -3,7 +3,8 @@
 Status: steps 1-2 done - VideoSink protocol + PPMSink/TUISink refactor (run.clj,
 tui.clj); GL-window sink (gl.clj: Gtk3+GtkGLArea + GLSL shaders) proven
 byte-for-byte against the PPM sink on gambatte (160x144) and quicknes
-(240x224). Step 3 (SET_HW_RENDER + hardware core) still design.
+(240x224), with keyboard input and aspect-corrected, letterboxed scaling.
+Step 3 (SET_HW_RENDER + hardware core) still design.
 
 ## The funnel
 
@@ -140,8 +141,23 @@ Three gotchas that each cost real debugging time:
   (`flip-rows`); the live window is already right-side-up because the draw
   puts image top at GL top.
 
-Pixel aspect is still TODO: NES 8:7, GB 10:9; the window is resized to the
-native framebuffer for now, aspect correction + integer scaling later.
+### Aspect + scaling (done)
+
+The window is sized to the core's *display* aspect, not the raw framebuffer:
+gambatte reports 160:144 (square), quicknes 4:3, so quicknes opens at 299x224
+(its 240x224 crop stretched to 4:3) instead of 240x224. `--scale N` multiplies
+both dimensions (default 2). On resize/maximize the image stays aspect-correct:
+`fit-viewport` computes the largest centered rect of the picture's aspect inside
+the window allocation, clears the whole framebuffer black, and draws the quad
+into that rect (pillarbox/letterbox). Capture reads the native texture size, so
+`--readback` stays byte-identical to the PPM sink regardless of window size.
+
+### Keyboard (done)
+
+The window connects `key-press-event`/`key-release-event` and maps GDK keyvals
+into `run/keys-down`, exactly like libretro.tui: arrows = dpad, z/a = B,
+x/s = A, Enter = Start, Backspace = Select, q/Escape = quit. The GdkEventKey
+struct is read with a `ffi/layout` (keyval at offset 28 on x86-64).
 
 ## Recording hardware cores
 
@@ -154,7 +170,8 @@ not per-frame.
 
 1. DONE - `VideoSink` protocol + refactor run.clj (PPM + TUI become sinks;
    smoke/play/play-tui all green).
-2. DONE - Gtk3+GtkGLArea window with the software texture path; readback
-   matches the PPM sink byte-for-byte on both cores.
+2. DONE - Gtk3+GtkGLArea window: software texture path (readback byte-identical
+   to the PPM sink on both cores), keyboard input, aspect-corrected letterbox
+   scaling.
 3. SET_HW_RENDER arm + a hardware core (Flycast) proving the GL context
    precedes load.

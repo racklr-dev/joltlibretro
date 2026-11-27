@@ -29,6 +29,7 @@ Backspace = Select, `q`/Ctrl-C = quit.
 - `src/libretro/run.clj`    - headless runner: load a ROM, run frames, emit PPM
 - `src/libretro/tui.clj`    - live terminal frontend (ANSI half-block + keys)
 - `src/libretro/smoke.clj`  - load the core and read system info, no ROM
+- `src/libretro/gl.clj`     - Gtk3+GtkGLArea window frontend (keys + scaling)
 
 ## Running
 
@@ -37,8 +38,13 @@ Backspace = Select, `q`/Ctrl-C = quit.
 ./run.sh smoke                     # load the core, print system info, no ROM
 ./run.sh play -- roms/foo.nes      # headless, writes frame.ppm
 ./run.sh play-tui -- roms/foo.nes  # live terminal frontend
-./run.sh play-gl -- roms/foo.nes   # Gtk3 window (needs a display, or Xvfb)
+./run.sh play-gl -- roms/foo.nes    # Gtk3 window (needs a display, or Xvfb)
+./run.sh play-gl -- roms/foo.nes --scale 3    # 3x window scale (default 2)
 ./run.sh play-gl -- roms/foo.nes 10 --readback frame-gl.ppm   # headless readback
+
+`play-gl` keys: arrows = dpad, `z`/`a` = B, `x`/`s` = A, Enter = Start,
+Backspace = Select, `q`/Escape = quit. The window keeps the core's display
+aspect (letterboxed when you resize or maximize).
 ```
 
 `run.sh` points `ld.so` at a nix gcc `libstdc++` (the buildbot core links
