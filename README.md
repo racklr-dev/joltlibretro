@@ -41,6 +41,8 @@ Backspace = Select, `q`/Ctrl-C = quit.
 ./run.sh play-gl -- roms/foo.nes    # Gtk3 window (needs a display, or Xvfb)
 ./run.sh play-gl -- roms/foo.nes --scale 3    # 3x window scale (default 2)
 ./run.sh play-gl -- roms/foo.nes 10 --readback frame-gl.ppm   # headless readback
+./run.sh gl-test                          # headless fit-viewport + keymap regressions
+xvfb-run -a ./run.sh gl-test --gl          # + live window path (allocation/viewport)
 
 `play-gl` keys: arrows = dpad, `z`/`a` = B, `x`/`s` = A, Enter = Start,
 Backspace = Select, `q`/Escape = quit. The window keeps the core's display

@@ -272,9 +272,12 @@
 (defn fit-viewport
   "Largest centered viewport of picture aspect ar inside an aw x ah window
   allocation. Returns [x y vw vh]; pillarboxes when the window is wider than
-  the picture, letterboxes when taller."
+  the picture, letterboxes when taller. Nil when any arg is non-numeric or
+  non-positive. number? guards first: pos? throws on nil, the exact crash class
+  this guards against."
   [ar aw ah]
-  (when (and (pos? aw) (pos? ah) (pos? ar))
+  (when (and (number? aw) (number? ah) (number? ar)
+             (pos? aw) (pos? ah) (pos? ar))
     (let [win-ar (/ (double aw) (double ah))]
       (if (>= win-ar ar)
         (let [vh ah
@@ -453,9 +456,13 @@
                        (or (:disp-w @ctx) (:w @ctx)))
             ah (pos-or (gtk-widget-get-allocated-height area)
                        (or (:disp-h @ctx) (:h @ctx)))
-            [x y vw vh] (or (fit-viewport (double (pos-or (:aspect @ctx) 1.0)) aw ah)
-                            [0 0 aw ah])]
-        (draw-frame! x y vw vh))
+            vp (or (fit-viewport (double (pos-or (:aspect @ctx) 1.0)) aw ah)
+                   [0 0 aw ah])]
+        ;; record what we fitted into, so tests/debug can assert the live path
+        ;; without reading the (swap-timing-sensitive) GL back buffer
+        (swap! ctx assoc :last-alloc [aw ah] :last-viewport vp)
+        (let [[x y vw vh] vp]
+          (draw-frame! x y vw vh)))
       (gtk-gl-area-queue-render (:area @ctx))))
   (run/sink-poll! [this]
     (let [now (System/nanoTime)

@@ -15,4 +15,6 @@
          play-tui {:doc "live terminal frontend: ANSI half-block animation + keys"
                    :main-opts ["-m" "libretro.tui"]}
          play-gl  {:doc "Gtk3+GtkGLArea window frontend (software texture path)"
-                   :main-opts ["-m" "libretro.gl"]}}}
+                   :main-opts ["-m" "libretro.gl"]}
+         gl-test  {:doc "headless viewport-fit + keyboard-mapping regressions"
+                   :main-opts ["-m" "libretro.gl-test"]}}}
