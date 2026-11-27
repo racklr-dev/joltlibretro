@@ -1,6 +1,6 @@
 ;; libretro frontend engine: load a core+ROM, run frames into a sink.
 ;;
-;;   jolt run -- <rom> [frames]      ; headless: dump last frame as P6 PPM
+;;   jolt play -- <rom> [frames]      ; headless: dump last frame as P6 PPM
 ;;   jolt play-tui -- <rom>          ; live terminal frontend (libretro.tui)
 ;;
 ;; Registers the six retro_set_* callbacks, drives retro_load_game and a
@@ -270,17 +270,30 @@
      :fps          (ffi/read-field av av-info-t :fps)
      :sample-rate  (ffi/read-field av av-info-t :sample-rate)}))
 
+;; --- video sink protocol: one emulation loop, N sinks chosen at runtime.
+;; A sink acquires its display before retro_load_game (sink-start!), shows each
+;; frame (sink-present!), pumps input/events to stay alive (sink-poll!), and
+;; releases the display after retro_unload_game (sink-stop!). Software cores
+;; hand decoded RGB to sink-present!; hardware cores draw into the sink's own
+;; GL context and pass nil.
+(defprotocol VideoSink
+  (sink-start! [sink]    "Acquire the display before retro_load_game; nil or throw.")
+  (sink-present! [sink frame i] "Show frame i. frame is decoded RGB for software cores, nil for HW cores.")
+  (sink-poll! [sink]     "Pump input/events for live sinks; truthy = keep running.")
+  (sink-stop! [sink]     "Release the display after retro_unload_game."))
+
 ;; --- lifecycle --------------------------------------------------------------
 (def callbacks
   [environment-cb video-cb audio-sample-cb audio-batch-cb input-poll-cb input-state-cb])
 
 (defn setup!
-  "Pick the core for the ROM, register callbacks, retro_init, load. Returns
-  load-game's bool."
-  [rom]
+  "Acquire the sink's display, pick the core for the ROM, register callbacks,
+  retro_init, load. Returns load-game's bool."
+  [rom sink]
   (reset! current-core (core-for-rom rom))
   (call-with-core-output-quiet
     (fn []
+      (sink-start! sink)
       (core-call :set-environment environment-cb)
       (core-call :set-video-refresh video-cb)
       (core-call :set-audio-sample audio-sample-cb)
@@ -291,8 +304,9 @@
       (load-game rom))))
 
 (defn teardown!
-  "Unload the game, deinit the core, free the callables. Safe to call once."
-  []
+  "Unload the game, deinit the core, free the callables, release the sink.
+  Safe to call once."
+  [sink]
   (call-with-core-output-quiet
     (fn []
       (core-call :unload-game)
@@ -300,22 +314,23 @@
   (doseq [cb callbacks]
     (ffi/free-callable cb))
   (log "[audio] frames pushed:" @audio-frames)
+  (sink-stop! sink)
   nil)
 
 ;; --- frame pump -------------------------------------------------------------
 (defn run-frames!
-  "Drive retro_run; call (sink frame i) after each frame. With n, stop after n
-  frames. Without n, run until sink returns false."
-  [n sink]
+  "Drive retro_run through a VideoSink. With n, run exactly n frames
+  (headless); without n, run until (sink-poll! sink) is falsy (live)."
+  [sink n]
   (if n
     (dotimes [i n]
       (core-call :run)
-      (sink @framebuffer i))
+      (sink-present! sink @framebuffer i))
     (loop [i 0]
-      (core-call :run)
-      (if (sink @framebuffer i)
-        (recur (inc i))
-        nil))))
+      (when (sink-poll! sink)
+        (core-call :run)
+        (sink-present! sink @framebuffer i)
+        (recur (inc i))))))
 
 ;; --- PPM sink --------------------------------------------------------------
 (defn write-ppm
@@ -331,17 +346,24 @@
     (fs/write-bytes path out)
     (log "wrote" path (str width "x" height))))
 
+(defrecord PPMSink [path]
+  VideoSink
+  (sink-start! [_] nil)
+  (sink-present! [_ _ _] nil)
+  (sink-poll! [_] true)
+  (sink-stop! [_] (when @framebuffer (write-ppm @framebuffer path))))
+
 ;; --- main -------------------------------------------------------------------
 (defn -main
   [& args]
   (let [rom (first args)
-        frames (or (some-> (second args) parse-long) 180)]
+        frames (or (some-> (second args) parse-long) 180)
+        sink (->PPMSink "frame.ppm")]
     (when-not rom
-      (log "usage: jolt run -- <rom> [frames]")
+      (log "usage: jolt play -- <rom> [frames]")
       (System/exit 1))
-    (if (setup! rom)
-      (do (run-frames! frames (fn [frame i] nil))
-          (write-ppm @framebuffer "frame.ppm"))
+    (if (setup! rom sink)
+      (do (run-frames! sink frames)
+          (log "RUN OK"))
       (log "load failed"))
-    (teardown!)
-    (log "RUN OK")))
+    (teardown! sink)))

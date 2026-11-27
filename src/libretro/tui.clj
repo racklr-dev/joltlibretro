@@ -149,16 +149,46 @@
 
 ;; --- main -------------------------------------------------------------------
 (defn frame-string!
-  "Render the current framebuffer to an ANSI string, scaled to the terminal."
-  [forced-scale]
+  "Render the current framebuffer to an ANSI string. Live sinks scale to the
+  terminal; headless sinks render at forced-scale (default 1)."
+  [forced-scale headless?]
   (let [f @run/framebuffer]
     (when f
-      (let [[rows cols] (if (host/term-open?) (host/term-size) [24 80])
-            cols (if (< cols 20) 80 cols)
-            rows (if (< rows 5) 24 rows)
-            scale (or forced-scale
-                      (choose-scale (:width f) (:height f) cols rows))]
+      (let [scale (cond
+                    forced-scale forced-scale
+                    headless?     1
+                    :else         (let [[rows cols] (if (host/term-open?) (host/term-size) [24 80])
+                                         cols (if (< cols 20) 80 cols)
+                                         rows (if (< rows 5) 24 rows)]
+                                    (choose-scale (:width f) (:height f) cols rows)))]
         (render f scale)))))
+
+;; --- sink -------------------------------------------------------------------
+(defrecord TUISink [forced-scale headless? frame-ms prev]
+  run/VideoSink
+  (run/sink-start! [this]
+    (reset! quit? false)
+    (when-not (:headless? this)
+      (host/term-raw!))
+    (reset! (:prev this) (System/nanoTime)))
+  (run/sink-present! [this _ _]
+    (when-let [s (frame-string! (:forced-scale this) (:headless? this))]
+      (write-stdout! s)))
+  (run/sink-poll! [this]
+    (drain-input!)
+    (process-keys!)
+    (refresh-keys!)
+    (let [now (System/nanoTime)
+          target (+ @(:prev this) (* @(:frame-ms this) 1000000))
+          wait-ms (quot (- target now) 1000000)]
+      (when (pos? wait-ms) (Thread/sleep wait-ms))
+      (reset! (:prev this) (if (pos? wait-ms) target now)))
+    (not @quit?))
+  (run/sink-stop! [this]
+    (when-not (:headless? this)
+      (host/term-write! "\u001b[0m\r\n")
+      (host/term-flush!)
+      (host/term-cooked!))))
 
 (defn -main
   [& args]
@@ -170,11 +200,15 @@
                         (nth rest-args (inc i)))))
         headless? (boolean (some #{"--headless"} rest-args))
         frames (or (some-> (arg-after "--headless") parse-long) 1)
-        forced-scale (some-> (arg-after "--scale") parse-long)]
+        forced-scale (some-> (arg-after "--scale") parse-long)
+        sink (->TUISink forced-scale headless? (atom 16) (atom 0))]
     (when-not rom
       (run/log "usage: jolt play-tui -- <rom> [--headless N] [--scale S]")
       (System/exit 1))
-    (if-not (run/setup! rom)
+    (when (and (not headless?) (not (host/term-open?)))
+      (run/log "no terminal: run play-tui in a TTY, or pass --headless N")
+      (System/exit 1))
+    (if-not (run/setup! rom sink)
       (do (run/log "load failed")
           (System/exit 1))
       (try
@@ -183,44 +217,7 @@
               frame-ms (long (/ 1000.0 (max 1.0 (double fps))))]
           (run/log "[av] fps" fps "sample-rate" (:sample-rate av) "geometry"
                    (:base-width av) "x" (:base-height av))
-          (if headless?
-            (let [scale (or forced-scale 1)]
-              (dotimes [_ frames]
-                (run/core-call :run)
-                (when-let [f @run/framebuffer]
-                  (print (render f scale)))))
-            (if-not (host/term-open?)
-              (do (run/log "no terminal: run play-tui in a TTY, or pass --headless N")
-                  (System/exit 1))
-              (do
-                (host/term-raw!)
-                (try
-                (loop [i 0 prev (System/nanoTime)]
-                  (run/log "[tui]" i "in")
-                  (drain-input!)
-                  (process-keys!)
-                  (refresh-keys!)
-                  (run/log "[tui]" i "core")
-                  (run/core-call :run)
-                  (run/log "[tui]" i "render")
-                  (when-let [s (frame-string! forced-scale)]
-                    (write-stdout! s))
-                  (run/log "[tui]" i "write")
-                  (let [now (System/nanoTime)
-                        target (+ prev (* frame-ms 1000000))
-                        wait-ms (quot (- target now) 1000000)]
-                    (when (pos? wait-ms) (Thread/sleep wait-ms))
-                    (when-not @quit?
-                      ;; resync to now when a frame overran its slot, so a slow
-                      ;; frame doesn't leave us permanently behind (unthrottled)
-                      (recur (inc i) (if (pos? wait-ms) target now)))))
-                (catch Throwable e
-                  (run/log "[tui] CRASH (exception):")
-                  (.printStackTrace e *err*)
-                  (throw e))
-                (finally
-                  (host/term-write! "\u001b[0m\r\n")
-                  (host/term-flush!)
-                  (host/term-cooked!)))))))
-        (finally (run/teardown!)))
-      (run/log "TUI OK"))))
+          (reset! (:frame-ms sink) frame-ms)
+          (run/run-frames! sink (when headless? frames)))
+        (finally (run/teardown! sink))))
+    (run/log "TUI OK")))
