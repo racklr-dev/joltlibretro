@@ -188,7 +188,9 @@
     (when-not (:headless? this)
       (host/term-write! "\u001b[0m\r\n")
       (host/term-flush!)
-      (host/term-cooked!))))
+      (host/term-cooked!)))
+  (run/sink-hw-render! [_ _] nil)
+  (run/sink-frame-begin! [_] nil))
 
 (defn -main
   [& args]

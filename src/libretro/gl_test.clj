@@ -9,6 +9,7 @@
 (ns libretro.gl-test
   (:require [clojure.string :as str]
             [jolt.ffi :as ffi]
+            [libretro.core :as core]
             [libretro.gl :as gl]
             [libretro.run :as run]))
 
@@ -36,6 +37,38 @@
   (check "nil aspect -> nil" (gl/fit-viewport nil 598 448) nil)
   (check "zero width -> nil" (gl/fit-viewport ar 0 448) nil)
   (check "negative height -> nil" (gl/fit-viewport ar 598 -1) nil)
+
+  ;; --- HW render ABI layout (x86-64 libretro.h retro_hw_render_callback) ---
+  ;; Offsets pinned against the C ABI: if jolt.ffi ever changes struct padding,
+  ;; this catches it before a core reads the struct wrong.
+  (check "hw-cb sizeof" (ffi/layout-size core/hw-render-callback-t) 64)
+  (doseq [[f off] [[:context-type 0]
+                   [:context-reset 8]
+                   [:get-current-framebuffer 16]
+                   [:get-proc-address 24]
+                   [:depth 32]
+                   [:stencil 33]
+                   [:bottom-left-origin 34]
+                   [:version-major 36]
+                   [:version-minor 40]
+                   [:cache-context 44]
+                   [:context-destroy 48]
+                   [:debug-context 56]]]
+    (check (str "hw-cb " f " @ " off) (ffi/field-offset core/hw-render-callback-t f) off))
+
+  ;; --- GL version string parse ---------------------------------------------
+  (check "parse 4.5 core" (gl/parse-gl-version "4.5 (Core Profile) Mesa") [4 5])
+  (check "parse 3.3.0" (gl/parse-gl-version "3.3.0") [3 3])
+  (check "parse empty -> [3 3]" (gl/parse-gl-version nil) [3 3])
+
+  ;; --- HW frame sentinel ----------------------------------------------------
+  (check "hw sentinel is (void*)-1 unsigned" run/RETRO-HW-FRAME-BUFFER-VALID 18446744073709551615N)
+
+  ;; --- HW get_proc_address resolution --------------------------------------
+  (ffi/with-c-string [s "glClear"]
+    (check "get_proc_address glClear" (ffi/pointer? (gl/hw-get-proc-address s)) true))
+  (ffi/with-c-string [s "glNoSuchFnXYZ"]
+    (check "get_proc_address miss -> 0" (zero? (gl/hw-get-proc-address s)) true))
 
   ;; --- keyboard -> joypad mapping ------------------------------------------
   (reset! run/keys-down #{})
@@ -84,6 +117,8 @@
     (check (str label " viewport inside window")
            (and (<= 0 x) (<= 0 y) (<= (+ x vw) aw) (<= (+ y vh) ah)) true)))
 
+(declare hw-env-checks)
+
 (defn gl-tests [rom]
   (reset! run/keys-down #{})
   (let [sink (gl/->GLWindowSink nil (atom 16) (atom 0))]
@@ -91,6 +126,7 @@
       (run/log "load failed")
       (System/exit 1))
     (try
+      (hw-env-checks)
       (let [av (run/read-av-info)
             a (:aspect-ratio av)
             aspect (if (and a (pos? a)) (double a) ar)]
@@ -114,6 +150,32 @@
             (run/log "SKIP resize assertion (no window manager honored the resize)")
             (assert-viewport-fits "resized" aspect))))
       (finally (run/teardown! sink)))))
+
+;; Prove the environment callback accepts SET_HW_RENDER and fills the
+;; retro_hw_render_callback, without needing a real HW core. Runs against the
+;; live GL sink gl-tests already started (setup! registered it in
+;; run/hw-render-sink), so it does not open a second window.
+(defn hw-env-checks []
+  (ffi/with-layout [cb core/hw-render-callback-t]
+    (ffi/write-field cb core/hw-render-callback-t :context-type run/RETRO-HW-CONTEXT-OPENGL-CORE)
+    (check "SET_HW_RENDER accepted" (run/environment run/RETRO-ENVIRONMENT-SET-HW-RENDER cb) true)
+    (check "hw-active set" @run/hw-active true)
+    (check "context_reset callback set" (ffi/pointer? (ffi/read-field cb core/hw-render-callback-t :context-reset)) true)
+    (check "get_current_framebuffer set" (ffi/pointer? (ffi/read-field cb core/hw-render-callback-t :get-current-framebuffer)) true)
+    (check "get_proc_address set" (ffi/pointer? (ffi/read-field cb core/hw-render-callback-t :get-proc-address)) true)
+    (check "depth true" (ffi/read-field cb core/hw-render-callback-t :depth) true)
+    (check "stencil false (GtkGLArea default)" (ffi/read-field cb core/hw-render-callback-t :stencil) false)
+    (check "bottom_left_origin true" (ffi/read-field cb core/hw-render-callback-t :bottom-left-origin) true)
+    (check "version_major" (ffi/read-field cb core/hw-render-callback-t :version-major) (:gl-major @gl/ctx))
+    (check "version_minor" (ffi/read-field cb core/hw-render-callback-t :version-minor) (:gl-minor @gl/ctx))
+    (check "cache_context true" (ffi/read-field cb core/hw-render-callback-t :cache-context) true)
+    (check "context_destroy null" (ffi/read-field cb core/hw-render-callback-t :context-destroy) 0)
+    (check "debug_context false" (ffi/read-field cb core/hw-render-callback-t :debug-context) false))
+  ;; An unsupported API (Vulkan = 6) must be declined and clear hw-active.
+  (ffi/with-layout [cb core/hw-render-callback-t]
+    (ffi/write-field cb core/hw-render-callback-t :context-type 6)
+    (check "SET_HW_RENDER vulkan declined" (run/environment run/RETRO-ENVIRONMENT-SET-HW-RENDER cb) false)
+    (check "hw-active reset false" @run/hw-active false)))
 
 (defn -main [& args]
   (pure-tests)

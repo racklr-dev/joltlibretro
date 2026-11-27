@@ -16,6 +16,7 @@
 (ns libretro.gl
   (:require [clojure.string :as str]
             [jolt.ffi :as ffi]
+            [libretro.core :as core]
             [libretro.run :as run]))
 
 ;; --- library loading --------------------------------------------------------
@@ -159,6 +160,15 @@
   (let [p (ffi/read-field err gerror-t :message)]
     (when (and p (not (zero? p)))
       (ffi/ptr->string p))))
+
+(defn parse-gl-version
+  "(\"4.5 (Core Profile) Mesa ...\") -> [4 5]; missing parts default to 3."
+  [s]
+  (let [digits (->> (str/split (or s "") #"[ .]")
+                    (keep #(re-matches #"\d+" %))
+                    (take 2)
+                    (map parse-long))]
+    [(or (first digits) 3) (or (second digits) 3)]))
 
 ;; --- shaders ----------------------------------------------------------------
 ;; A full-screen quad generated from gl_VertexID, so no VBO/attributes and no
@@ -384,6 +394,42 @@
 (def key-release-cb-ptr
   (ffi/foreign-callable key-release-cb [:pointer :pointer :pointer] :bool :collect-safe))
 
+;; --- HW render callbacks (SET_HW_RENDER) ------------------------------------
+;; A HW core draws into our GL context during retro_run and signals the frame
+;; boundary with RETRO_HW_FRAME_BUFFER_VALID through video_refresh. These are
+;; the callbacks it gets inside the retro_hw_render_callback struct.
+(defn hw-context-reset []
+  ;; The core (re)acquires the context here; our job is to make it current so
+  ;; its GL calls land in our GtkGLArea context.
+  (when-let [area (:area @ctx)]
+    (gtk-gl-area-make-current area))
+  nil)
+
+(def hw-context-reset-cb
+  (ffi/foreign-callable hw-context-reset [] :void :collect-safe))
+
+(defn hw-get-current-framebuffer []
+  ;; Default (window-system) framebuffer: GtkGLArea renders to FBO 0.
+  0)
+
+(def hw-get-current-framebuffer-cb
+  (ffi/foreign-callable hw-get-current-framebuffer [] :ulong :collect-safe))
+
+(defn hw-get-proc-address [sym-ptr]
+  ;; Resolve a GL symbol for the core via find-symbol (dlsym) on libGL.so.1.
+  ;; That library exports the whole core GL 1.0-4.5 surface (verified: glClear,
+  ;; glGenBuffers, glBindFramebuffer, ...), which is all a HW core asks for.
+  ;; glXGetProcAddress is NOT used as a fallback: Mesa answers a non-NULL stub
+  ;; for unknown names, which would hand the core a bogus pointer it cannot
+  ;; tell from a real one.
+  (let [sym (ffi/ptr->string sym-ptr)
+        p (try (ffi/find-symbol @gl-lib sym) (catch Throwable _ nil))]
+    (when-not p (run/log "[gl] get_proc_address miss:" sym))
+    (or p 0)))
+
+(def hw-get-proc-address-cb
+  (ffi/foreign-callable hw-get-proc-address [:pointer] :pointer :collect-safe))
+
 ;; --- sink -------------------------------------------------------------------
 (defn gl-start! []
   (reset! ctx {:window nil :area nil :texture 0 :program 0 :vao 0
@@ -413,8 +459,10 @@
     (let [err (gtk-gl-area-get-error area)]
       (when (and err (not (zero? err)))
         (run/log "[gl] area error:" (g-error-msg err))))
-    (run/log "[gl] " (ffi/ptr->string (gl-get-string GL-VERSION))
-             "|" (ffi/ptr->string (gl-get-string GL-RENDERER)))
+    (let [ver (ffi/ptr->string (gl-get-string GL-VERSION))
+          [maj min] (parse-gl-version ver)]
+      (swap! ctx assoc :gl-major maj :gl-minor min)
+      (run/log "[gl] " ver "|" (ffi/ptr->string (gl-get-string GL-RENDERER))))
     (init-gl!)
     (run/log "[gl] program" (:program @ctx) "vao" (:vao @ctx)
              "gl-error" (gl-get-error))
@@ -439,14 +487,45 @@
       (when (pos? key-press-id) (g-signal-handler-disconnect window key-press-id))
       (when (pos? key-release-id) (g-signal-handler-disconnect window key-release-id))
       (gtk-widget-destroy window)))
-  (doseq [cb [render-cb-ptr destroy-cb-ptr key-press-cb-ptr key-release-cb-ptr]]
+  (doseq [cb [render-cb-ptr destroy-cb-ptr key-press-cb-ptr key-release-cb-ptr
+              hw-context-reset-cb hw-get-current-framebuffer-cb hw-get-proc-address-cb]]
     (ffi/free-callable cb))
   (reset! run/keys-down #{})
+  (reset! run/hw-render-sink nil)
+  (reset! run/hw-active false)
   (reset! ctx nil))
 
 (defrecord GLWindowSink [readback frame-ms prev]
   run/VideoSink
-  (run/sink-start! [_] (gl-start!))
+  (run/sink-start! [this]
+    (reset! run/hw-render-sink this)
+    (gl-start!))
+  (run/sink-hw-render! [_ cb]
+    (let [ct (ffi/read-field cb core/hw-render-callback-t :context-type)]
+      (if (contains? #{run/RETRO-HW-CONTEXT-OPENGL run/RETRO-HW-CONTEXT-OPENGL-CORE} ct)
+        (do
+          (ffi/write-field cb core/hw-render-callback-t :context-reset hw-context-reset-cb)
+          (ffi/write-field cb core/hw-render-callback-t :get-current-framebuffer hw-get-current-framebuffer-cb)
+          (ffi/write-field cb core/hw-render-callback-t :get-proc-address hw-get-proc-address-cb)
+          ;; GtkGLArea defaults: depth buffer yes, stencil buffer no. (Enabling
+          ;; stencil breaks color readback under Mesa llvmpipe, and modern HW
+          ;; cores attach their own depth/stencil via FBOs anyway.)
+          (ffi/write-field cb core/hw-render-callback-t :depth true)
+          (ffi/write-field cb core/hw-render-callback-t :stencil false)
+          (ffi/write-field cb core/hw-render-callback-t :bottom-left-origin true)
+          (ffi/write-field cb core/hw-render-callback-t :version-major (or (:gl-major @ctx) 3))
+          (ffi/write-field cb core/hw-render-callback-t :version-minor (or (:gl-minor @ctx) 3))
+          (ffi/write-field cb core/hw-render-callback-t :cache-context true)
+          (ffi/write-field cb core/hw-render-callback-t :context-destroy ffi/null)
+          (ffi/write-field cb core/hw-render-callback-t :debug-context false)
+          (run/log "[env] SET_HW_RENDER ctx" ct "GL" (:gl-major @ctx) "." (:gl-minor @ctx))
+          true)
+        (do
+          (run/log "[env] SET_HW_RENDER unsupported context_type" ct)
+          false))))
+  (run/sink-frame-begin! [_]
+    (when-let [area (:area @ctx)]
+      (gtk-gl-area-make-current area)))
   (run/sink-present! [_ frame _i]
     (when frame
       (gtk-gl-area-make-current (:area @ctx))

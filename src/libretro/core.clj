@@ -24,6 +24,25 @@
                         [:size :ulong]
                         [:meta :pointer]]]))
 
+;; --- HW render callback (libretro.h retro_hw_render_callback) ----------------
+;; Filled by the GL sink in answer to RETRO_ENVIRONMENT_SET_HW_RENDER. Field
+;; order + offsets are the x86-64 C ABI: enum(4)@0, pad@4, three fn ptrs
+;; @8/16/24, bools @32/33/34, pad@35, version u32 @36/40, cache bool @44,
+;; pad@45-47, context_destroy fn ptr @48, debug bool @56; sizeof 64.
+(def hw-render-callback-t
+  (ffi/layout [:struct [[:context-type :int]
+                        [:context-reset :pointer]
+                        [:get-current-framebuffer :pointer]
+                        [:get-proc-address :pointer]
+                        [:depth :bool]
+                        [:stencil :bool]
+                        [:bottom-left-origin :bool]
+                        [:version-major :uint]
+                        [:version-minor :uint]
+                        [:cache-context :bool]
+                        [:context-destroy :pointer]
+                        [:debug-context :bool]]]))
+
 ;; --- convenience ------------------------------------------------------------
 
 (defn read-str-field

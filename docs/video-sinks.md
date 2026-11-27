@@ -4,7 +4,11 @@ Status: steps 1-2 done - VideoSink protocol + PPMSink/TUISink refactor (run.clj,
 tui.clj); GL-window sink (gl.clj: Gtk3+GtkGLArea + GLSL shaders) proven
 byte-for-byte against the PPM sink on gambatte (160x144) and quicknes
 (240x224), with keyboard input and aspect-corrected, letterboxed scaling.
-Step 3 (SET_HW_RENDER + hardware core) still design.
+Step 3 half done - the SET_HW_RENDER arm is wired and regression-tested
+(retro_hw_render_callback struct + context_reset/get_current_framebuffer/
+get_proc_address callbacks + RETRO_HW_FRAME_BUFFER_VALID swap + hw-active
+flag + GET_PREFERRED_HW_RENDER); a hardware core (Flycast) proving the GL
+context precedes load is still pending.
 
 ## The funnel
 
@@ -36,7 +40,9 @@ Two families of sink sit on either side of that seam:
   (sink-start! [sink]   "Acquire the display before retro_load_game; nil or throw.")
   (sink-present! [sink frame i] "Show frame i. frame is decoded RGB for software cores; nil for HW cores (they already drew).")
   (sink-poll! [sink]    "Pump input/events for live sinks; truthy = keep running.")
-  (sink-stop! [sink]    "Release the display after retro_unload_game."))
+  (sink-stop! [sink]    "Release the display after retro_unload_game.")
+  (sink-hw-render! [sink cb] "Fill the retro_hw_render_callback layout for SET_HW_RENDER; truthy = supported.")
+  (sink-frame-begin! [sink] "Make the GL context current before each retro_run; no-op for software sinks."))
 ```
 
 `run/setup!` changes from `[rom]` to `[rom sink]`: it calls `(sink-start! sink)`
@@ -65,32 +71,47 @@ Data is a pointer to a `retro_hw_render_callback` the frontend fills in:
 ```clojure
 (def hw-render-cb-t
   (ffi/layout [:struct
-               [[:context-type :int]
-                [:context-reset :pointer]
-                [:get-current-framebuffer :pointer]
-                [:get-proc-address :pointer]
-                [:depth :bool] [:stencil :bool] [:bottom-left-origin :bool]
-                [:version-major :uint] [:version-minor :uint]
-                [:cache-context :bool] [:debug-context :bool]
-                [:context-destroy :pointer]]]))
+               [[:context-type :int]                ; 0 (enum, 4 bytes)
+                [:context-reset :pointer]            ; 8
+                [:get-current-framebuffer :pointer]  ; 16
+                [:get-proc-address :pointer]         ; 24
+                [:depth :bool]                       ; 32
+                [:stencil :bool]                     ; 33
+                [:bottom-left-origin :bool]          ; 34
+                [:version-major :uint]               ; 36
+                [:version-minor :uint]               ; 40
+                [:cache-context :bool]               ; 44
+                [:context-destroy :pointer]          ; 48
+                [:debug-context :bool]]]))           ; 56, sizeof 64
 ```
 
 Callback slots (all `foreign-callable`, `:collect-safe`):
 
-- `context_reset` / `context_destroy` - `[] :bool`; make the GL context current
-  / tear it down.
-- `get_current_framebuffer` - `[] :uint`; the FBO id the core should render
-  into, 0 = default framebuffer.
-- `get_proc_address` - `[:string] :pointer`; `glXGetProcAddress` for
-  OPENGL_CORE cores.
+- `context_reset` - `[] :void`; makes the GL context current. `context_destroy`
+  is left NULL: this frontend never destroys the context while a game is
+  loaded, so the core frees its GL resources in `retro_unload_game`.
+- `get_current_framebuffer` - `[] :ulong`; the FBO id to render into, 0 =
+  default framebuffer.
+- `get_proc_address` - `[:pointer] :pointer`; resolves the GL symbol via
+  `find-symbol` (dlsym) on libGL.so.1. NOT glXGetProcAddress: Mesa answers a
+  non-NULL stub for unknown names, which would hand the core a bogus pointer
+  it cannot tell from a real one.
 
 Context type enum (correct values): NONE=0, OPENGL=1, OPENGLES2=2,
 OPENGL_CORE=3, OPENGLES3=4, OPENGLES_VERSION=5, VULKAN=6.
 
-`run/environment` grows a SET_HW_RENDER arm: write the callback struct, set
-`run/hw?` to true, record the requested context type. From then on
-`video-refresh` is not the pixel path (the core drew into GL); `sink-present!`
-just flushes/swaps.
+`run/environment` has the SET_HW_RENDER arm: the active sink reads the
+context_type the core wants (OPENGL=1 and OPENGL_CORE=3 are accepted), fills
+the callback struct, and answers true; an unsupported type (Vulkan etc.) or a
+software sink answers false. `run/hw-active` records the answer.
+`GET_PREFERRED_HW_RENDER` (56) answers OPENGL_CORE when a GL sink is active.
+
+For HW cores `video-refresh` receives `RETRO_HW_FRAME_BUFFER_VALID` ((void*)-1)
+to signal the swap - jolt delivers it as the unsigned 64-bit address 2^64-1,
+never -1 - and NULL for a duplicated frame; there is no decoded framebuffer.
+`run-frames!` calls `sink-frame-begin!` before each `retro_run` so the GL sink
+makes its context current; `sink-present!` with a nil frame just
+queue-renders the swap.
 
 The load order matters: `sink-start!` must create the window and realize the
 GL context *before* `retro_load_game`, because the core calls `context_reset`
@@ -173,5 +194,8 @@ not per-frame.
 2. DONE - Gtk3+GtkGLArea window: software texture path (readback byte-identical
    to the PPM sink on both cores), keyboard input, aspect-corrected letterbox
    scaling.
-3. SET_HW_RENDER arm + a hardware core (Flycast) proving the GL context
-   precedes load.
+3. DONE - SET_HW_RENDER arm: retro_hw_render_callback struct + callbacks +
+   GET_PREFERRED_HW_RENDER + RETRO_HW_FRAME_BUFFER_VALID swap, regression-
+   tested (hw-cb offsets, parse-gl-version, get_proc_address, env accept/
+   decline). Next: fetch the Flycast core and prove the GL context precedes
+   load end-to-end.

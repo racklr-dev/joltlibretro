@@ -69,6 +69,17 @@
 ;; --- environment commands ---------------------------------------------------
 (def ^:const RETRO-ENVIRONMENT-SET-PIXEL-FORMAT 10)
 (def ^:const RETRO-ENVIRONMENT-GET-CAN-DUPE 3)
+(def ^:const RETRO-ENVIRONMENT-SET-HW-RENDER 14)
+(def ^:const RETRO-ENVIRONMENT-GET-PREFERRED-HW-RENDER 56)
+
+;; retro_hw_context_type values the GL sink accepts / offers (libretro.h).
+(def ^:const RETRO-HW-CONTEXT-OPENGL 1)
+(def ^:const RETRO-HW-CONTEXT-OPENGL-CORE 3)
+
+;; (void*)-1: a HW core signals "swap the GL back buffer now" by passing this
+;; as video_refresh's data. jolt pointers are unsigned 64-bit addresses, so the
+;; sentinel arrives as 2^64-1, never -1 (verified via mmap MAP_FAILED).
+(def RETRO-HW-FRAME-BUFFER-VALID 18446744073709551615N)
 
 ;; libretro joypad device + button ids (libretro.h)
 (def ^:const RETRO-DEVICE-JOYPAD 1)
@@ -92,6 +103,11 @@
 ;; Environment commands already seen, so the per-frame stderr log prints each
 ;; unknown command once instead of every frame (quicknes re-asks 15/17 each run).
 (def env-cmds-seen (atom #{}))
+;; The active sink, registered in sink-start!; the environment callback asks it
+;; to fill the retro_hw_render_callback for SET_HW_RENDER. nil = software path.
+(def hw-render-sink (atom nil))
+;; True once a core accepted our SET_HW_RENDER answer (drives the HW frame loop).
+(def hw-active (atom false))
 
 ;; --- pixel decode -----------------------------------------------------------
 (defn scale5 [v] (bit-or (bit-shift-left v 3) (bit-shift-right v 2)))
@@ -116,6 +132,8 @@
          (scale5 (bit-and p 31))]))))
 
 ;; --- environment callback ---------------------------------------------------
+(declare sink-hw-render! sink-frame-begin!)
+
 (defn environment
   "retro_environment_t: bool (*)(unsigned cmd, void *data)."
   [cmd data]
@@ -131,6 +149,26 @@
     (= cmd RETRO-ENVIRONMENT-GET-CAN-DUPE)
     (do (ffi/write data :bool true)
         true)
+
+    ;; HW cores ask for a GL context here. The active sink (GL) reads the
+    ;; context_type the core wants and fills the retro_hw_render_callback
+    ;; struct with its callbacks; a software sink declines so the core falls
+    ;; back to its software path.
+    (= cmd RETRO-ENVIRONMENT-SET-HW-RENDER)
+    (let [sink @hw-render-sink
+          ok (and sink (sink-hw-render! sink data))]
+      (reset! hw-active (boolean ok))
+      (log "[env] SET_HW_RENDER" (if ok "accepted" "declined"))
+      (boolean ok))
+
+    ;; Which GL context the frontend prefers (unsigned*). Flycast and friends
+    ;; ask this before SET_HW_RENDER; answer OpenGL core profile, and decline
+    ;; outright when no GL sink is active.
+    (= cmd RETRO-ENVIRONMENT-GET-PREFERRED-HW-RENDER)
+    (if @hw-render-sink
+      (do (ffi/write data :uint RETRO-HW-CONTEXT-OPENGL-CORE)
+          true)
+      false)
 
     :else
     (do (when (and (< cmd 100)
@@ -152,11 +190,20 @@
   "retro_video_refresh_t: void (*)(const void *data, unsigned width,
   unsigned height, size_t pitch)."
   [data width height pitch]
-  (if (or (nil? data) (ffi/null? data))
+  (cond
+    ;; HW core finished a frame: RETRO_HW_FRAME_BUFFER_VALID ((void*)-1). No
+    ;; software framebuffer to decode; the GL sink swaps its own back buffer
+    ;; in sink-present!.
+    (= data RETRO-HW-FRAME-BUFFER-VALID)
+    (log "[video] HW frame (swap)")
+
+    (or (nil? data) (ffi/null? data))
     ;; NULL data = the core duplicated the previous frame (we answered
     ;; GET_CAN_DUPE true). Keep the framebuffer as-is; reading address 0
     ;; would segfault the process.
     (log "[video] NULL frame (dupe)" width "x" height)
+
+    :else
     (let [bpp (case @pixel-format 1 4 2)
           rowbytes (* width bpp)
           fmt @pixel-format
@@ -280,7 +327,9 @@
   (sink-start! [sink]    "Acquire the display before retro_load_game; nil or throw.")
   (sink-present! [sink frame i] "Show frame i. frame is decoded RGB for software cores, nil for HW cores.")
   (sink-poll! [sink]     "Pump input/events for live sinks; truthy = keep running.")
-  (sink-stop! [sink]     "Release the display after retro_unload_game."))
+  (sink-stop! [sink]     "Release the display after retro_unload_game.")
+  (sink-hw-render! [sink cb] "Fill the retro_hw_render_callback layout for SET_HW_RENDER; truthy = supported.")
+  (sink-frame-begin! [sink] "Make the GL context current before each retro_run; no-op for software sinks."))
 
 ;; --- lifecycle --------------------------------------------------------------
 (def callbacks
@@ -291,6 +340,8 @@
   retro_init, load. Returns load-game's bool."
   [rom sink]
   (reset! current-core (core-for-rom rom))
+  (reset! hw-render-sink nil)
+  (reset! hw-active false)
   (call-with-core-output-quiet
     (fn []
       (sink-start! sink)
@@ -324,10 +375,12 @@
   [sink n]
   (if n
     (dotimes [i n]
+      (sink-frame-begin! sink)
       (core-call :run)
       (sink-present! sink @framebuffer i))
     (loop [i 0]
       (when (sink-poll! sink)
+        (sink-frame-begin! sink)
         (core-call :run)
         (sink-present! sink @framebuffer i)
         (recur (inc i))))))
@@ -351,7 +404,9 @@
   (sink-start! [_] nil)
   (sink-present! [_ _ _] nil)
   (sink-poll! [_] true)
-  (sink-stop! [_] (when @framebuffer (write-ppm @framebuffer path))))
+  (sink-stop! [_] (when @framebuffer (write-ppm @framebuffer path)))
+  (sink-hw-render! [_ _] nil)
+  (sink-frame-begin! [_] nil))
 
 ;; --- main -------------------------------------------------------------------
 (defn -main
