@@ -29,7 +29,9 @@ Backspace = Select, `q`/Ctrl-C = quit.
 - `src/libretro/run.clj`    - headless runner: load a ROM, run frames, emit PPM
 - `src/libretro/tui.clj`    - live terminal frontend (ANSI half-block + keys)
 - `src/libretro/smoke.clj`  - load the core and read system info, no ROM
+- `src/libretro/flycast_smoke.clj` - load flycast + answer its init env storm, no ROM
 - `src/libretro/gl.clj`     - Gtk3+GtkGLArea window frontend (keys + scaling)
+- `shim/jolt_log_shim.c`    - vsnprintf trampoline for the core's variadic log callback
 
 ## Running
 
@@ -43,6 +45,8 @@ Backspace = Select, `q`/Ctrl-C = quit.
 ./run.sh play-gl -- roms/foo.nes 10 --readback frame-gl.ppm   # headless readback
 ./run.sh gl-test                          # headless fit-viewport + keymap regressions
 xvfb-run -a ./run.sh gl-test --gl          # + live window path (allocation/viewport)
+./run.sh flycast-smoke                     # load the flycast core, no ROM, no BIOS
+./run.sh play-gl -- roms/foo.cdi --readback frame-gl.ppm   # HW core GL readback (needs a BIOS)
 
 `play-gl` keys: arrows = dpad, `z`/`a` = B, `x`/`s` = A, Enter = Start,
 Backspace = Select, `q`/Escape = quit. The window keeps the core's display
@@ -59,6 +63,21 @@ expects `jolt` on your PATH (or at `~/.local/bin/jolt`).
 The example game is Super Tilt Bros: see `docs/super-tilt-bro.md` for the ROM,
 run command, keys and controls.
 
-`cores/` and `roms/` are gitignored; `install.sh` populates them. Cores are
-dlopen'd at runtime from `$JOLT_LIBRETRO_HOME/cores`, so the repo carries no
-machine-local paths - a fresh clone works after `./install.sh`.
+`cores/`, `roms/`, `system/` and `save/` are gitignored; `install.sh` populates
+the cores and ROMs and creates `system/` + `save/`. Cores are dlopen'd at
+runtime from `$JOLT_LIBRETRO_HOME/cores`, so the repo carries no machine-local
+paths - a fresh clone works after `./install.sh`.
+
+### Flycast (Dreamcast)
+
+`flycast` loads `.cdi`/`.gdi`/`.chd`/`.cue`/`.m3u` disc images and renders
+through the GL HW path (core-profile shaders, `SET_HW_RENDER`). To boot a game
+it needs the Dreamcast BIOS in `system/` (gitignored, not redistributable):
+
+    system/dc_boot.bin
+    system/dc_flash.bin
+
+The frontend answers `GET_SYSTEM_DIRECTORY`/`GET_SAVE_DIRECTORY` with these
+paths and disables Flycast's threaded rendering so the GL context stays on the
+emulator thread. The free `reios` HLE BIOS is available via the
+`reicast_hle_bios` option but currently faults booting KallistiOS homebrew.

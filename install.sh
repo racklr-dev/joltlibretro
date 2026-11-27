@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Bootstrap jolt-libretro: check jolt, fetch the two prebuilt libretro cores
-# and the free (WTFPL) Super Tilt Bro. ROM, then smoke-test the core.
+# Bootstrap jolt-libretro: check jolt, fetch the prebuilt libretro cores
+# (gambatte, quicknes, flycast) and the free (WTFPL) Super Tilt Bro. ROM, build
+# the log trampoline, then smoke-test.
 # Idempotent: existing files are left alone.
 #
 #   ./install.sh   # one step
@@ -56,6 +57,7 @@ fetch_core() { # $1 = core name without _libretro.so
 }
 fetch_core gambatte
 fetch_core quicknes
+fetch_core flycast
 
 # --- ROM ---------------------------------------------------------------------
 mkdir -p roms
@@ -71,9 +73,24 @@ if [ ! -e "$ROM_LINK" ] && [ ! -L "$ROM_LINK" ]; then
   say "linked $ROM_LINK"
 fi
 
+# --- log shim + runtime dirs ------------------------------------------------
+mkdir -p system save shim
+if [ ! -s shim/jolt_log_shim.so ]; then
+  CC="$(command -v cc || command -v gcc || true)"
+  if [ -n "$CC" ]; then
+    say "building log shim..."
+    "$CC" -shared -fPIC -O2 -o shim/jolt_log_shim.so shim/jolt_log_shim.c || \
+      say "log shim build failed (core logging falls back to raw fmt)"
+  else
+    say "no C compiler; skipping log shim (core logging falls back to raw fmt)"
+  fi
+fi
+
 # --- verify ------------------------------------------------------------------
 say "smoke test (load gambatte core)..."
 ./run.sh smoke
+say "smoke test (load flycast core)..."
+./run.sh flycast-smoke
 
 say "ready. Play in a terminal:"
 printf '\n    ./run.sh\n\n'

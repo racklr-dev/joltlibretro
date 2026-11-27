@@ -26,11 +26,15 @@
   (apply (k @current-core) args))
 
 (defn core-for-rom
-  "Load the core for a ROM path: .nes -> quicknes, else gambatte."
+  "Load the core for a ROM path by extension: .nes -> quicknes, Dreamcast
+  disc images -> flycast, anything else -> gambatte."
   [rom]
-  (if (str/ends-with? (str/lower-case rom) ".nes")
-    (cores/load-quicknes)
-    (cores/load-gambatte)))
+  (let [lc (str/lower-case rom)
+        dc? (some #(str/ends-with? lc %) [".cdi" ".gdi" ".chd" ".cue" ".m3u"])]
+    (cond
+      (str/ends-with? lc ".nes") (cores/load-quicknes)
+      dc? (cores/load-flycast)
+      :else (cores/load-gambatte))))
 
 (defn log
   "Diagnostic to stderr, keeping stdout clean for a TUI/ANSI sink. Flushes so
@@ -71,6 +75,12 @@
 (def ^:const RETRO-ENVIRONMENT-GET-CAN-DUPE 3)
 (def ^:const RETRO-ENVIRONMENT-SET-HW-RENDER 14)
 (def ^:const RETRO-ENVIRONMENT-GET-PREFERRED-HW-RENDER 56)
+(def ^:const RETRO-ENVIRONMENT-GET-SYSTEM-DIRECTORY 9)
+(def ^:const RETRO-ENVIRONMENT-GET-VARIABLE 15)
+(def ^:const RETRO-ENVIRONMENT-SET-VARIABLES 16)
+(def ^:const RETRO-ENVIRONMENT-SET-SUPPORT-NO-GAME 18)
+(def ^:const RETRO-ENVIRONMENT-GET-LOG-INTERFACE 27)
+(def ^:const RETRO-ENVIRONMENT-GET-SAVE-DIRECTORY 31)
 
 ;; retro_hw_context_type values the GL sink accepts / offers (libretro.h).
 (def ^:const RETRO-HW-CONTEXT-OPENGL 1)
@@ -80,6 +90,53 @@
 ;; as video_refresh's data. jolt pointers are unsigned 64-bit addresses, so the
 ;; sentinel arrives as 2^64-1, never -1 (verified via mmap MAP_FAILED).
 (def RETRO-HW-FRAME-BUFFER-VALID 18446744073709551615N)
+
+;; retro_variable {const char *key; const char *value;} for GET/SET_VARIABLE.
+(def retro-variable-t
+  (ffi/layout [:struct [[:key :pointer] [:value :pointer]]]))
+
+;; struct retro_log_callback { retro_log_printf_t log; }.
+(def retro-log-callback-t
+  (ffi/layout [:struct [[:log :pointer]]]))
+
+;; Variadic log trampoline: retro_log_printf_t is (level, fmt, ...); jolt.ffi's
+;; foreign-callable cannot read C varargs, so a tiny C shim (built by
+;; install.sh into shim/jolt_log_shim.so) formats them with vsnprintf and
+;; forwards the finished string to the fixed-signature shim-log callback. If
+;; the shim is absent or fails to load, fall back to plain-core-log, which
+;; prints only the raw format string (the formatted args are not read).
+(defn log-shim-path [] (str cores/repo-home "/shim/jolt_log_shim.so"))
+
+(defn try-load-shim []
+  (try (ffi/load-library (log-shim-path))
+       (catch Throwable _ (try (ffi/load-library "/tmp/jolt_log_shim.so")
+                               (catch Throwable _ nil)))))
+
+(defn shim-log
+  [level msg]
+  (log "[core" level "]" (ffi/ptr->string msg)))
+
+(defonce shim-log-cb
+  (ffi/foreign-callable shim-log [:uint :pointer] :void :collect-safe))
+
+(defn plain-core-log
+  "Fallback retro_log_printf_t with the varargs unread: level + raw fmt string."
+  [level fmt]
+  (log "[core" level "]" (ffi/ptr->string fmt)))
+
+(defonce plain-core-log-cb
+  (ffi/foreign-callable plain-core-log [:uint :pointer] :void :collect-safe))
+
+(defonce log-shim-ready
+  (delay
+    (if-let [lib (try-load-shim)]
+      (let [setf (ffi/pointer-fn [:pointer] :void)
+            setp (ffi/find-symbol lib "jolt_log_set")
+            cbp (ffi/find-symbol lib "jolt_log_cb")]
+        (if (and setp cbp)
+          (do (setf setp shim-log-cb) {:log-cb cbp})
+          {:log-cb plain-core-log-cb}))
+      {:log-cb plain-core-log-cb})))
 
 ;; libretro joypad device + button ids (libretro.h)
 (def ^:const RETRO-DEVICE-JOYPAD 1)
@@ -103,6 +160,19 @@
 ;; Environment commands already seen, so the per-frame stderr log prints each
 ;; unknown command once instead of every frame (quicknes re-asks 15/17 each run).
 (def env-cmds-seen (atom #{}))
+;; GET_VARIABLE keys already logged, so per-frame option reads don't spam stderr.
+(def var-keys-seen (atom #{}))
+;; GET_VARIABLE overrides: {key -> persistent C-string value}. Threaded
+;; rendering off (Flycast's render thread would fight the main thread for the
+;; GL context); single-threaded matches this sink's make-current-before-run
+;; model. (A real BIOS in system/ is the documented boot path; the free reios
+;; HLE BIOS is not forced here - it currently segfaults booting KOS homebrew.)
+(def ^:private var-overrides
+  (delay {"reicast_threaded_rendering" (ffi/string->ptr "disabled")}))
+;; Flycast & other CD cores want BIOS/flash + save locations. Created lazily on
+;; first ask; gitignored (BIOS is not redistributable).
+(def system-dir (str cores/repo-home "/system/"))
+(def save-dir (str cores/repo-home "/save/"))
 ;; The active sink, registered in sink-start!; the environment callback asks it
 ;; to fill the retro_hw_render_callback for SET_HW_RENDER. nil = software path.
 (def hw-render-sink (atom nil))
@@ -169,6 +239,65 @@
       (do (ffi/write data :uint RETRO-HW-CONTEXT-OPENGL-CORE)
           true)
       false)
+
+    ;; Flycast & friends: BIOS/flash in <repo>/system, saves in <repo>/save.
+    ;; libretro.h: the frontend malloc()s the path and the core free()s it, so
+    ;; a fresh string->ptr per ask, never cached.
+    (= cmd RETRO-ENVIRONMENT-GET-SYSTEM-DIRECTORY)
+    (do (fs/create-dirs system-dir)
+        (ffi/write data :pointer (ffi/string->ptr system-dir))
+        (log "[env] GET_SYSTEM_DIRECTORY" system-dir)
+        true)
+
+    (= cmd RETRO-ENVIRONMENT-GET-SAVE-DIRECTORY)
+    (do (fs/create-dirs save-dir)
+        (ffi/write data :pointer (ffi/string->ptr save-dir))
+        (log "[env] GET_SAVE_DIRECTORY" save-dir)
+        true)
+
+    ;; Core publishes its option table (NULL-terminated retro_variable*): each
+    ;; {key, value} with value = the core's default. Walk it once and log, so
+    ;; the option names + defaults are visible; accept the table.
+    (= cmd RETRO-ENVIRONMENT-SET-VARIABLES)
+    (do (when-not (contains? @env-cmds-seen cmd)
+          (swap! env-cmds-seen conj cmd)
+          (let [sz (ffi/layout-size retro-variable-t)]
+            (loop [i 0]
+              (let [p (ffi/slice data (* i sz))
+                    k (ffi/read-field p retro-variable-t :key)]
+                (when (and k (not (zero? k)))
+                  (let [v (ffi/read-field p retro-variable-t :value)
+                        vs (when (and v (not (zero? v))) (ffi/ptr->string v))]
+                    (log "[env]   var" (ffi/ptr->string k) "=" (or vs "")))
+                  (recur (inc i)))))))
+        true)
+
+    ;; Core option read: override the few we care about (single-threaded render);
+    ;; everything else -> false (NULL value -> core default), logging each key once.
+    (= cmd RETRO-ENVIRONMENT-GET-VARIABLE)
+    (let [k (ffi/read-field data retro-variable-t :key)
+          key (when (and k (not (zero? k))) (ffi/ptr->string k))
+          vptr (get @var-overrides key)]
+      (if vptr
+        (do (ffi/write-field data retro-variable-t :value vptr)
+            (log "[env] GET_VARIABLE" key "-> overridden")
+            true)
+        (do (when (and key (not (contains? @var-keys-seen key)))
+              (swap! var-keys-seen conj key)
+              (log "[env] GET_VARIABLE" key "(default)"))
+            false)))
+
+    ;; Core says whether it can run without a game; we host either way.
+    (= cmd RETRO-ENVIRONMENT-SET-SUPPORT-NO-GAME)
+    (do (log "[env] SET_SUPPORT_NO_GAME" (ffi/read data :bool))
+        true)
+
+    ;; Log interface: hand the core the vsnprintf trampoline, so the core's
+    ;; diagnostics arrive fully formatted on stderr.
+    (= cmd RETRO-ENVIRONMENT-GET-LOG-INTERFACE)
+    (do (ffi/write-field data retro-log-callback-t :log (:log-cb @log-shim-ready))
+        (log "[env] GET_LOG_INTERFACE provided (formatted)")
+        true)
 
     :else
     (do (when (and (< cmd 100)
@@ -333,7 +462,7 @@
 
 ;; --- lifecycle --------------------------------------------------------------
 (def callbacks
-  [environment-cb video-cb audio-sample-cb audio-batch-cb input-poll-cb input-state-cb])
+  [environment-cb video-cb audio-sample-cb audio-batch-cb input-poll-cb input-state-cb shim-log-cb plain-core-log-cb])
 
 (defn setup!
   "Acquire the sink's display, pick the core for the ROM, register callbacks,

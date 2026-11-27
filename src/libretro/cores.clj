@@ -25,6 +25,7 @@
 
 (def gambatte-path (core-path "gambatte_libretro.so"))
 (def quicknes-path (core-path "quicknes_libretro.so"))
+(def flycast-path (core-path "flycast_libretro.so"))
 
 ;; --- load-core --------------------------------------------------------------
 (defn load-core
@@ -92,3 +93,8 @@
   "dlopen the quicknes core (NES) into a core map."
   []
   (load-core quicknes-path))
+
+(defn load-flycast
+  "dlopen the flycast core (Dreamcast / NAOMI / Atomiswave) into a core map."
+  []
+  (load-core flycast-path))

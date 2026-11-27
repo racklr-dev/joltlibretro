@@ -325,19 +325,29 @@
     out))
 
 (defn capture!
-  "Read the current GL framebuffer back as a flat RGB byte-array (or nil)."
+  "Read the current GL framebuffer back as {:width :height :rgb} (or nil).
+  Software cores draw the uploaded texture first; HW cores have already drawn
+  into the back buffer during retro_run, so we read it directly."
   []
-  (let [area (:area @ctx)
-        w (:w @ctx) h (:h @ctx)]
-    (when (and area (pos? w))
+  (let [area (:area @ctx)]
+    (when area
       (gtk-gl-area-make-current area)
-      (draw-frame! 0 0 w h)
-      (gl-pixel-storei GL-PACK-ALIGNMENT 1)
-      (gl-read-buffer GL-BACK)
-      (let [n (* 3 w h)]
-        (ffi/with-alloc [buf n]
-          (gl-read-pixels 0 0 w h GL-RGB GL-UNSIGNED-BYTE buf)
-          (ffi/read-array buf :uint8 n))))))
+      (let [hw? @run/hw-active
+            w (if hw?
+                (pos-or (gtk-widget-get-allocated-width area) (or (:disp-w @ctx) 1))
+                (:w @ctx))
+            h (if hw?
+                (pos-or (gtk-widget-get-allocated-height area) (or (:disp-h @ctx) 1))
+                (:h @ctx))]
+        (when (and (pos? w) (pos? h))
+          (when-not hw?
+            (draw-frame! 0 0 w h))
+          (gl-pixel-storei GL-PACK-ALIGNMENT 1)
+          (gl-read-buffer GL-BACK)
+          (let [n (* 3 w h)]
+            (ffi/with-alloc [buf n]
+              (gl-read-pixels 0 0 w h GL-RGB GL-UNSIGNED-BYTE buf)
+              {:width w :height h :rgb (ffi/read-array buf :uint8 n)})))))))
 
 ;; --- signals ----------------------------------------------------------------
 (defn render-cb [_area _user]
@@ -477,9 +487,8 @@
 
 (defn gl-stop! [readback]
   (when readback
-    (when-let [rgb (capture!)]
-      (let [w (:w @ctx) h (:h @ctx)]
-        (run/write-ppm {:width w :height h :rgb (flip-rows rgb w h)} readback))))
+    (when-let [{:keys [width height rgb]} (capture!)]
+      (run/write-ppm {:width width :height height :rgb (flip-rows rgb width height)} readback)))
   (let [{:keys [window area render-id destroy-id key-press-id key-release-id]} @ctx]
     (when window
       (when (pos? render-id) (g-signal-handler-disconnect area render-id))

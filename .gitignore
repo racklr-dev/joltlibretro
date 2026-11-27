@@ -1,5 +1,8 @@
 cores/*.so
+shim/*.so
 roms/
+system/
+save/
 *.ppm
 *.png
 hs_err_pid*.log

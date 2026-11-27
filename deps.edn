@@ -17,4 +17,6 @@
          play-gl  {:doc "Gtk3+GtkGLArea window frontend (software texture path)"
                    :main-opts ["-m" "libretro.gl"]}
          gl-test  {:doc "headless viewport-fit + keyboard-mapping regressions"
-                   :main-opts ["-m" "libretro.gl-test"]}}}
+                   :main-opts ["-m" "libretro.gl-test"]}
+         flycast-smoke {:doc "load the flycast core and read its system info, no ROM"
+                        :main-opts ["-m" "libretro.flycast-smoke"]}}}
