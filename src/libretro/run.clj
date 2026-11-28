@@ -84,6 +84,8 @@
 ;; 42 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
 (def ^:const RETRO-ENVIRONMENT-SET-SUPPORT-ACHIEVEMENTS 65578)
 (def ^:const RETRO-ENVIRONMENT-GET-INPUT-MAX-USERS 61)
+;; 36 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
+(def ^:const RETRO-ENVIRONMENT-SET-MEMORY-MAPS 65636)
 ;; 81 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
 (def ^:const RETRO-ENVIRONMENT-GET-TARGET-SAMPLE-RATE 65617)
 (def ^:const TARGET-SAMPLE-RATE 48000)
@@ -151,6 +153,23 @@
                         [:priority :uint]
                         [:level :int]
                         [:target :int]]]))
+
+;; retro_memory_descriptor (x86-64): flags u64, ptr, offset/start/select/
+;; disconnect/len size_t, addrspace const char*.
+(def memory-descriptor-t
+  (ffi/layout [:struct [[:flags :uint64]
+                        [:ptr :pointer]
+                        [:offset :ulong]
+                        [:start :ulong]
+                        [:select :ulong]
+                        [:disconnect :ulong]
+                        [:len :ulong]
+                        [:addrspace :pointer]]]))
+
+;; retro_memory_map {const retro_memory_descriptor *descriptors; u32 num_descriptors}.
+(def memory-map-t
+  (ffi/layout [:struct [[:descriptors :pointer]
+                        [:num-descriptors :uint]]]))
 
 ;; struct retro_log_callback { retro_log_printf_t log; }.
 (def retro-log-callback-t
@@ -403,6 +422,24 @@
                     d (ffi/read-field p controller-description-t :desc)]
                 (log "[env]   type" i "id" (ffi/read-field p controller-description-t :id)
                      "=" (when (and d (not (zero? d))) (ffi/ptr->string d)))))))
+        true)
+
+    ;; Core publishes its memory map (RAM watch / cheats); walk + log once.
+    (= cmd RETRO-ENVIRONMENT-SET-MEMORY-MAPS)
+    (do (when-not (contains? @env-cmds-seen cmd)
+          (swap! env-cmds-seen conj cmd)
+          (let [descs (ffi/read-field data memory-map-t :descriptors)
+                n     (ffi/read-field data memory-map-t :num-descriptors)
+                sz    (ffi/layout-size memory-descriptor-t)]
+            (log "[env] SET_MEMORY_MAPS" n "descriptor(s)")
+            (dotimes [i n]
+              (let [p (ffi/slice descs (* i sz))
+                    nm (ffi/read-field p memory-descriptor-t :addrspace)]
+                (log "[env]   mem" i
+                     "start" (ffi/read-field p memory-descriptor-t :start)
+                     "len" (ffi/read-field p memory-descriptor-t :len)
+                     "select" (ffi/read-field p memory-descriptor-t :select)
+                     "=" (when (and nm (not (zero? nm))) (ffi/ptr->string nm)))))))
         true)
 
     ;; Core publishes button/input descriptors (NULL-terminated array).
