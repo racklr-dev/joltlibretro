@@ -70,6 +70,13 @@
 (def ^:const RETRO-ENVIRONMENT-SET-SUPPORT-NO-GAME 18)
 (def ^:const RETRO-ENVIRONMENT-GET-LOG-INTERFACE 27)
 (def ^:const RETRO-ENVIRONMENT-GET-SAVE-DIRECTORY 31)
+(def ^:const RETRO-ENVIRONMENT-SET-ROTATION 1)
+(def ^:const RETRO-ENVIRONMENT-SHUTDOWN 7)
+(def ^:const RETRO-ENVIRONMENT-SET-INPUT-DESCRIPTORS 11)
+(def ^:const RETRO-ENVIRONMENT-GET-VARIABLE-UPDATE 17)
+(def ^:const RETRO-ENVIRONMENT-SET-SYSTEM-AV-INFO 32)
+(def ^:const RETRO-ENVIRONMENT-SET-CONTROLLER-INFO 35)
+(def ^:const RETRO-ENVIRONMENT-SET-GEOMETRY 37)
 
 ;; retro_hw_context_type values the GL sink accepts / offers (libretro.h).
 (def ^:const RETRO-HW-CONTEXT-OPENGL 1)
@@ -83,6 +90,32 @@
 ;; retro_variable {const char *key; const char *value;} for GET/SET_VARIABLE.
 (def retro-variable-t
   (ffi/layout [:struct [[:key :pointer] [:value :pointer]]]))
+
+;; retro_game_geometry {u32 base_width/height, max_width/height; float aspect_ratio}.
+(def game-geometry-t
+  (ffi/layout [:struct [[:base-width :uint]
+                        [:base-height :uint]
+                        [:max-width :uint]
+                        [:max-height :uint]
+                        [:aspect-ratio :float]]]))
+
+;; retro_input_descriptor {u32 port, device, index, id; const char *description}.
+(def input-descriptor-t
+  (ffi/layout [:struct [[:port :uint]
+                        [:device :uint]
+                        [:index :uint]
+                        [:id :uint]
+                        [:description :pointer]]]))
+
+;; retro_controller_description {const char *desc; unsigned id}.
+(def controller-description-t
+  (ffi/layout [:struct [[:desc :pointer]
+                        [:id :uint]]]))
+
+;; retro_controller_info {const retro_controller_description *types; u32 num_types}.
+(def controller-info-t
+  (ffi/layout [:struct [[:types :pointer]
+                        [:num-types :uint]]]))
 
 ;; struct retro_log_callback { retro_log_printf_t log; }.
 (def retro-log-callback-t
@@ -167,6 +200,12 @@
 (def hw-render-sink (atom nil))
 ;; True once a core accepted our SET_HW_RENDER answer (drives the HW frame loop).
 (def hw-active (atom false))
+;; Screen rotation announced via SET_ROTATION (0/90/180/270 CCW).
+(def screen-rotation (atom 0))
+;; True once the core asked to exit via SHUTDOWN; run-frames! stops on it.
+(def shutdown-requested (atom false))
+;; Latest geometry announced via SET_SYSTEM_AV_INFO / SET_GEOMETRY.
+(def core-geometry (atom nil))
 
 ;; --- pixel decode -----------------------------------------------------------
 (defn scale5 [v] (bit-or (bit-shift-left v 3) (bit-shift-right v 2)))
@@ -286,6 +325,74 @@
     (= cmd RETRO-ENVIRONMENT-GET-LOG-INTERFACE)
     (do (ffi/write-field data retro-log-callback-t :log (:log-cb @log-shim-ready))
         (log "[env] GET_LOG_INTERFACE provided (formatted)")
+        true)
+
+    ;; Core requests a screen rotation (0/90/180/270 CCW); store for sinks.
+    (= cmd RETRO-ENVIRONMENT-SET-ROTATION)
+    (do (reset! screen-rotation (ffi/read data :uint))
+        (log "[env] SET_ROTATION" @screen-rotation)
+        true)
+
+    ;; Core announces output geometry during load (av_info is geometry+timing;
+    ;; the geometry prefix is what we keep).
+    (= cmd RETRO-ENVIRONMENT-SET-SYSTEM-AV-INFO)
+    (do (reset! core-geometry
+                {:base-width  (ffi/read-field data game-geometry-t :base-width)
+                 :base-height (ffi/read-field data game-geometry-t :base-height)
+                 :max-width   (ffi/read-field data game-geometry-t :max-width)
+                 :max-height  (ffi/read-field data game-geometry-t :max-height)})
+        (log "[env] SET_SYSTEM_AV_INFO" (:base-width @core-geometry) "x" (:base-height @core-geometry))
+        true)
+
+    (= cmd RETRO-ENVIRONMENT-SET-GEOMETRY)
+    (do (reset! core-geometry
+                {:base-width  (ffi/read-field data game-geometry-t :base-width)
+                 :base-height (ffi/read-field data game-geometry-t :base-height)
+                 :max-width   (ffi/read-field data game-geometry-t :max-width)
+                 :max-height  (ffi/read-field data game-geometry-t :max-height)})
+        (log "[env] SET_GEOMETRY" (:base-width @core-geometry) "x" (:base-height @core-geometry))
+        true)
+
+    ;; Core publishes its controller port device types; log each once.
+    (= cmd RETRO-ENVIRONMENT-SET-CONTROLLER-INFO)
+    (do (when-not (contains? @env-cmds-seen cmd)
+          (swap! env-cmds-seen conj cmd)
+          (let [types (ffi/read-field data controller-info-t :types)
+                n     (ffi/read-field data controller-info-t :num-types)
+                sz    (ffi/layout-size controller-description-t)]
+            (log "[env] SET_CONTROLLER_INFO" n "type(s)")
+            (dotimes [i n]
+              (let [p (ffi/slice types (* i sz))
+                    d (ffi/read-field p controller-description-t :desc)]
+                (log "[env]   type" i "id" (ffi/read-field p controller-description-t :id)
+                     "=" (when (and d (not (zero? d))) (ffi/ptr->string d)))))))
+        true)
+
+    ;; Core publishes button/input descriptors (NULL-terminated array).
+    (= cmd RETRO-ENVIRONMENT-SET-INPUT-DESCRIPTORS)
+    (do (when-not (contains? @env-cmds-seen cmd)
+          (swap! env-cmds-seen conj cmd)
+          (let [sz (ffi/layout-size input-descriptor-t)]
+            (loop [i 0]
+              (let [p (ffi/slice data (* i sz))
+                    d (ffi/read-field p input-descriptor-t :description)]
+                (when (and d (not (zero? d)))
+                  (log "[env]   input p" (ffi/read-field p input-descriptor-t :port)
+                       "dev" (ffi/read-field p input-descriptor-t :device)
+                       "id" (ffi/read-field p input-descriptor-t :id)
+                       "=" (ffi/ptr->string d))
+                  (recur (inc i)))))))
+        true)
+
+    ;; No option changes to report (the frontend never mutates options yet).
+    (= cmd RETRO-ENVIRONMENT-GET-VARIABLE-UPDATE)
+    (do (ffi/write data :bool false)
+        true)
+
+    ;; Core-initiated exit (game menu / emulated power-off).
+    (= cmd RETRO-ENVIRONMENT-SHUTDOWN)
+    (do (reset! shutdown-requested true)
+        (log "[env] SHUTDOWN")
         true)
 
     :else
@@ -485,6 +592,9 @@
   (reset! current-core (cores/load-core-entry (cores/core-for-rom rom)))
   (reset! hw-render-sink nil)
   (reset! hw-active false)
+  (reset! screen-rotation 0)
+  (reset! shutdown-requested false)
+  (reset! core-geometry nil)
   (call-with-core-output-quiet
     (fn []
       (sink-start! sink)
@@ -522,7 +632,7 @@
       (core-call :run)
       (sink-present! sink @framebuffer i))
     (loop [i 0]
-      (when (sink-poll! sink)
+      (when (and (sink-poll! sink) (not @shutdown-requested))
         (sink-frame-begin! sink)
         (core-call :run)
         (sink-present! sink @framebuffer i)
