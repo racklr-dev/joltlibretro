@@ -48,8 +48,8 @@ fi
 ROM='roms/tilt_no_network_unrom_(E).nes'
 BUNDLED='roms/super-tilt-bro.nes'
 need_fetch=0
-for so in cores/gambatte_libretro.so cores/quicknes_libretro.so cores/flycast_libretro.so; do
-  [ -s "$so" ] || need_fetch=1
+for so in $(./run.sh cores-list); do
+  [ -s "cores/$so" ] || need_fetch=1
 done
 { [ -s "$ROM" ] || [ -s "$BUNDLED" ]; } || need_fetch=1
 if [ "$need_fetch" -eq 1 ]; then
@@ -83,7 +83,7 @@ Any ROM you already have works too:
 
 Everything else:
   jolt-play --install              re-fetch cores + bundled game
-  ./run.sh smoke                   quick core self-test
+  ./run.sh info                    load every registered core
 EOF
 }
 

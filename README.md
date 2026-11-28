@@ -28,8 +28,8 @@ Backspace = Select, `q`/Ctrl-C = quit.
 - `src/libretro/core.clj`   - ffi structs/callbacks for the libretro API
 - `src/libretro/run.clj`    - headless runner: load a ROM, run frames, emit PPM
 - `src/libretro/tui.clj`    - live terminal frontend (ANSI half-block + keys)
-- `src/libretro/smoke.clj`  - load the core and read system info, no ROM
-- `src/libretro/flycast_smoke.clj` - load flycast + answer its init env storm, no ROM
+- `src/libretro/info.clj`  - system info for one or all registered cores, no ROM
+- `src/libretro/cores_list.clj` - print each registered core's .so (install.sh uses it)
 - `src/libretro/gl.clj`     - Gtk3+GtkGLArea window frontend (keys + scaling)
 - `shim/jolt_log_shim.c`    - vsnprintf trampoline for the core's variadic log callback
 
@@ -38,7 +38,7 @@ Backspace = Select, `q`/Ctrl-C = quit.
 ```sh
 ./run.sh                           # play the bundled Super Tilt Bro. ROM
 jolt-play                          # same, from any directory (linked by install.sh)
-./run.sh smoke                     # load the core, print system info, no ROM
+./run.sh info                      # system info for every registered core
 ./run.sh play -- roms/foo.nes      # headless, writes frame.ppm
 ./run.sh play-tui -- roms/foo.nes  # live terminal frontend
 ./run.sh play-gl -- roms/foo.nes    # Gtk3 window (needs a display, or Xvfb)
@@ -46,7 +46,7 @@ jolt-play                          # same, from any directory (linked by install
 ./run.sh play-gl -- roms/foo.nes 10 --readback frame-gl.ppm   # headless readback
 ./run.sh gl-test                          # headless fit-viewport + keymap regressions
 xvfb-run -a ./run.sh gl-test --gl          # + live window path (allocation/viewport)
-./run.sh flycast-smoke                     # load the flycast core, no ROM, no BIOS
+./run.sh info flycast                     # just one core, by id
 ./run.sh play-gl -- roms/foo.cdi --readback frame-gl.ppm   # HW core GL readback (needs a BIOS)
 
 `play-gl` keys: arrows = dpad, `z`/`a` = B, `x`/`s` = A, Enter = Start,

@@ -1,15 +1,20 @@
-;; One map per core, each key a callable for one retro_* entry point, so
-;; the engine (libretro.run) is core-agnostic. Every core is dlopen'd at
-;; RUNTIME by load-core: defcfn binds a symbol by NAME, so two cores exporting
-;; the same retro_* symbols cannot both be declared - runtime loading keeps the
-;; repo portable (no :jolt/native entry, no machine-local paths).
+;; One registry per supported core; load-core dlopens a .so at RUNTIME and
+;; binds its retro_* symbols into a core map by NAME, so two cores exporting
+;; the same symbols can coexist (they're never both defcfn'd) and the repo
+;; stays portable: no :jolt/native entry, no machine-local paths.
 ;;
-;; Key set: :api-version :set-environment :set-video-refresh :set-audio-sample
-;; :set-audio-sample-batch :set-input-poll :set-input-state :init :deinit
-;; :get-system-info :get-av-info :load-game :run :unload-game
+;; Every consumer is generic over the registry - core-for-rom (selection),
+;; libretro.info (system info sweep), libretro.cores-list (install.sh/jolt-play
+;; fetch list). Adding a core = adding one map to `cores` and dropping the .so
+;; in cores/; nothing else.
+;;
+;; Core map keys (from load-core): :api-version :set-environment
+;; :set-video-refresh :set-audio-sample :set-audio-sample-batch :set-input-poll
+;; :set-input-state :init :deinit :get-system-info :get-av-info :load-game
+;; :run :unload-game
 (ns libretro.cores
-  (:require [jolt.ffi :as ffi]
-            [libretro.core :as core]))
+  (:require [clojure.string :as str]
+            [jolt.ffi :as ffi]))
 
 ;; --- core location ----------------------------------------------------------
 ;; All paths resolve from JOLT_LIBRETRO_HOME (exported by run.sh / install.sh
@@ -23,9 +28,34 @@
   [filename]
   (str repo-home "/cores/" filename))
 
-(def gambatte-path (core-path "gambatte_libretro.so"))
-(def quicknes-path (core-path "quicknes_libretro.so"))
-(def flycast-path (core-path "flycast_libretro.so"))
+(def cores
+  "One entry per supported core. :so is the .so under cores/, :exts are the
+  lowercase ROM extensions the core owns, :default? marks the fallback core
+  for unknown extensions. Adding a core = adding one map here."
+  [{:id :gambatte :so "gambatte_libretro.so"
+    :exts [".gb" ".gbc" ".dmg" ".sgb"] :default? true}
+   {:id :quicknes :so "quicknes_libretro.so" :exts [".nes"]}
+   {:id :flycast   :so "flycast_libretro.so"
+    :exts [".cdi" ".gdi" ".chd" ".cue" ".m3u" ".elf" ".lst"]}])
+
+(defn core-by-id
+  "Registry entry for a core id keyword, or nil."
+  [id]
+  (some #(when (= id (:id %)) %) cores))
+
+(defn default-core
+  "The :default? entry, else the first."
+  []
+  (or (some #(when (:default? %) %) cores) (first cores)))
+
+(defn core-for-rom
+  "Registry entry for a ROM path by extension; unknown extensions fall back to
+  the default core."
+  [rom]
+  (let [lc (str/lower-case rom)]
+    (or (some #(when (some (fn [ext] (str/ends-with? lc ext)) (:exts %)) %)
+              cores)
+        (default-core))))
 
 ;; --- load-core --------------------------------------------------------------
 (defn load-core
@@ -84,17 +114,7 @@
      (let [f (ffi/pointer-fn [] :void)]
        (fn [] (f (s "retro_unload_game"))))}))
 
-(defn load-gambatte
-  "dlopen the gambatte core (Game Boy / Color) into a core map."
-  []
-  (load-core gambatte-path))
-
-(defn load-quicknes
-  "dlopen the quicknes core (NES) into a core map."
-  []
-  (load-core quicknes-path))
-
-(defn load-flycast
-  "dlopen the flycast core (Dreamcast / NAOMI / Atomiswave) into a core map."
-  []
-  (load-core flycast-path))
+(defn load-core-entry
+  "dlopen a registry entry's .so into a core map."
+  [entry]
+  (load-core (core-path (:so entry))))

@@ -55,9 +55,11 @@ fetch_core() { # $1 = core name without _libretro.so
   python3 -m zipfile -e "$zip" cores/
   rm -f "$zip"
 }
-fetch_core gambatte
-fetch_core quicknes
-fetch_core flycast
+# The fetch list comes from the registry (jolt cores-list), not a hand-kept
+# shell list, so a core added in cores.clj is fetched automatically.
+for so in $(./run.sh cores-list); do
+  fetch_core "${so%_libretro.so}"
+done
 
 # --- ROM ---------------------------------------------------------------------
 mkdir -p roms
@@ -87,10 +89,8 @@ if [ ! -s shim/jolt_log_shim.so ]; then
 fi
 
 # --- verify ------------------------------------------------------------------
-say "smoke test (load gambatte core)..."
-./run.sh smoke
-say "smoke test (load flycast core)..."
-./run.sh flycast-smoke
+say "info sweep (load every registered core)..."
+./run.sh info
 
 # --- one command to play from anywhere ---------------------------------------
 JOLT_PLAY_LINK="$HOME/.local/bin/jolt-play"

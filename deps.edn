@@ -8,8 +8,10 @@
 
  :paths ["src"]
 
- :tasks {smoke    {:doc "load the gambatte core and read its system info, no ROM"
-                   :main-opts ["-m" "libretro.smoke"]}
+ :tasks {info      {:doc "print system info for one or all registered cores"
+                    :main-opts ["-m" "libretro.info"]}
+         cores-list {:doc "print each registered core's .so filename"
+                     :main-opts ["-m" "libretro.cores-list"]}
          play     {:doc "load a ROM and run frames to a PPM framebuffer"
                    :main-opts ["-m" "libretro.run"]}
          play-tui {:doc "live terminal frontend: ANSI half-block animation + keys"
@@ -17,6 +19,4 @@
          play-gl  {:doc "Gtk3+GtkGLArea window frontend (software texture path)"
                    :main-opts ["-m" "libretro.gl"]}
          gl-test  {:doc "headless viewport-fit + keyboard-mapping regressions"
-                   :main-opts ["-m" "libretro.gl-test"]}
-         flycast-smoke {:doc "load the flycast core and read its system info, no ROM"
-                        :main-opts ["-m" "libretro.flycast-smoke"]}}}
+                   :main-opts ["-m" "libretro.gl-test"]}}}

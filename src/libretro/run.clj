@@ -16,25 +16,14 @@
             [libretro.cores :as cores]))
 
 ;; --- active core ------------------------------------------------------------
-;; The engine drives whichever core map is current; core-for-rom loads it
-;; lazily in setup! (gambatte by default, quicknes for .nes).
+;; The engine drives whichever core map is current; setup! picks it from the
+;; libretro.cores registry by ROM extension.
 (def current-core (atom nil))
 
 (defn core-call
   "Call entry point k on the active core."
   [k & args]
   (apply (k @current-core) args))
-
-(defn core-for-rom
-  "Load the core for a ROM path by extension: .nes -> quicknes, Dreamcast
-  disc images -> flycast, anything else -> gambatte."
-  [rom]
-  (let [lc (str/lower-case rom)
-        dc? (some #(str/ends-with? lc %) [".cdi" ".gdi" ".chd" ".cue" ".m3u" ".elf" ".lst"])]
-    (cond
-      (str/ends-with? lc ".nes") (cores/load-quicknes)
-      dc? (cores/load-flycast)
-      :else (cores/load-gambatte))))
 
 (defn log
   "Diagnostic to stderr, keeping stdout clean for a TUI/ANSI sink. Flushes so
@@ -468,7 +457,7 @@
   "Acquire the sink's display, pick the core for the ROM, register callbacks,
   retro_init, load. Returns load-game's bool."
   [rom sink]
-  (reset! current-core (core-for-rom rom))
+  (reset! current-core (cores/load-core-entry (cores/core-for-rom rom)))
   (reset! hw-render-sink nil)
   (reset! hw-active false)
   (call-with-core-output-quiet
@@ -556,8 +545,9 @@
                 "Related tasks:"
                 "  jolt play-tui -- <rom>   live terminal frontend"
                 "  jolt play-gl  -- <rom>   Gtk3 window frontend"
-                "  jolt smoke               core info, no ROM"
-                "  jolt flycast-smoke       flycast core info, no ROM"]]
+                "  jolt info                core system info (one or all)"
+                "  jolt info flycast        info for one core by id"
+                "  jolt cores-list          .so filenames (install.sh uses this)"]]
     (println line))
   (flush)
   (System/exit code))
