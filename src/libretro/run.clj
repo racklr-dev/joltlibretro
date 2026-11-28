@@ -760,10 +760,14 @@
                     (recur (inc i))))))))
         true)
 
-    ;; System username, for netplay/save metadata.
+    ;; System username, for netplay/save metadata. data may be NULL = the core
+    ;; should use a default name (libretro.h); answer true without writing.
     (= cmd RETRO-ENVIRONMENT-GET-USERNAME)
-    (do (ffi/write data :pointer (ffi/string->ptr (or (System/getenv "USER") "player")))
-        true)
+    (if (ffi/null? data)
+      (do (log "[env] GET_USERNAME (probe)")
+          true)
+      (do (ffi/write data :pointer (ffi/string->ptr (or (System/getenv "USER") "player")))
+          true))
 
     ;; retro_language id; 0 = English.
     (= cmd RETRO-ENVIRONMENT-GET-LANGUAGE)
@@ -813,13 +817,17 @@
               (log-core-option-definitions us core-option-definition-t))))
         true)
 
-    ;; Core sets per-option visibility (hint only); accept + log once.
+    ;; Core sets per-option visibility (hint only); accept + log once. data may
+    ;; be NULL = "is this available?" probe (libretro.h).
     (= cmd RETRO-ENVIRONMENT-SET-CORE-OPTIONS-DISPLAY)
-    (do (let [k (ffi/read-field data core-option-display-t :key)]
-          (log "[env] SET_CORE_OPTIONS_DISPLAY"
-               (when (and k (not (zero? k))) (ffi/ptr->string k))
-               "visible" (ffi/read-field data core-option-display-t :visible)))
-        true)
+    (if (ffi/null? data)
+      (do (log "[env] SET_CORE_OPTIONS_DISPLAY (probe)")
+          true)
+      (do (let [k (ffi/read-field data core-option-display-t :key)]
+            (log "[env] SET_CORE_OPTIONS_DISPLAY"
+                 (when (and k (not (zero? k))) (ffi/ptr->string k))
+                 "visible" (ffi/read-field data core-option-display-t :visible)))
+          true))
 
     ;; Disk control interface version: 1 = use the EXT interface.
     (= cmd RETRO-ENVIRONMENT-GET-DISK-CONTROL-INTERFACE-VERSION)
@@ -934,10 +942,15 @@
              "=" (when (and v (not (zero? v))) (ffi/ptr->string v)))
         true))
 
-    ;; Savestate context (frontend-owned metadata for state files): none.
+    ;; Savestate context (how the frontend uses state): NORMAL. data may be
+    ;; NULL = "is this available?" probe (libretro.h); answer true without
+    ;; writing in that case.
     (= cmd RETRO-ENVIRONMENT-GET-SAVESTATE-CONTEXT)
-    (do (ffi/write data :uint 0)
-        true)
+    (if (ffi/null? data)
+      (do (log "[env] GET_SAVESTATE_CONTEXT (probe)")
+          true)
+      (do (ffi/write data :uint 0)
+          true))
 
     ;; JIT capability: this frontend doesn't provide a JIT.
     (= cmd RETRO-ENVIRONMENT-GET-JIT-CAPABLE)
@@ -1230,11 +1243,12 @@
 (def callbacks
   [environment-cb video-cb audio-sample-cb audio-batch-cb input-poll-cb input-state-cb shim-log-cb plain-core-log-cb])
 
-(defn setup!
-  "Acquire the sink's display, pick the core for the ROM, register callbacks,
-  retro_init, load. Returns load-game's bool."
-  [rom sink]
-  (reset! current-core (cores/load-core-entry (cores/core-for-rom rom)))
+(defn start-core!
+  "Register callbacks, retro_init, start the sink. Shared by setup! and the
+  content-less path. core-entry is a cores registry map; rom is the content
+  path (nil for content-less cores)."
+  [core-entry rom sink]
+  (reset! current-core (cores/load-core-entry core-entry))
   (reset! hw-render-sink nil)
   (reset! hw-active false)
   (reset! screen-rotation 0)
@@ -1250,8 +1264,22 @@
       (core-call :set-audio-sample-batch audio-batch-cb)
       (core-call :set-input-poll input-poll-cb)
       (core-call :set-input-state input-state-cb)
-      (core-call :init)
-      (load-game rom))))
+      (core-call :init))))
+
+(defn setup!
+  "Acquire the sink's display, pick the core for the ROM (or use entry),
+  register callbacks, retro_init, load. Returns load-game's bool."
+  ([rom sink] (setup! rom sink (cores/core-for-rom rom)))
+  ([rom sink entry]
+   (start-core! entry rom sink)
+   (load-game rom)))
+
+(defn setup-no-game!
+  "Like setup!, but for content-less cores (SET_SUPPORT_NO_GAME): init +
+  callbacks, no retro_load_game. Returns true."
+  [entry sink]
+  (start-core! entry nil sink)
+  true)
 
 (defn teardown!
   "Unload the game, deinit the core, free the callables, release the sink.
@@ -1259,7 +1287,10 @@
   [sink]
   (call-with-core-output-quiet
     (fn []
-      (core-call :unload-game)
+      ;; Content-less cores (setup-no-game!) never loaded a game; some crash
+      ;; on retro_unload_game with no loaded content, so skip it then.
+      (when @current-rom-path
+        (core-call :unload-game))
       (core-call :deinit)))
   (doseq [cb callbacks]
     (ffi/free-callable cb))
@@ -1315,11 +1346,15 @@
                 ""
                 "Usage:"
                 "  jolt play -- <rom> [frames]"
+                "  jolt play --core <id> -- <rom> [frames]"
+                "  jolt play --core <id> --no-game [frames]"
                 "  jolt play -- --help"
                 ""
                 "Arguments:"
                 "  <rom>      path to a ROM file (core auto-selected by extension)"
                 "  [frames]   frames to run headless (default 180)"
+                "  --core id  force a core by registry id (info lists them)"
+                "  --no-game  content-less core: no ROM, needs --core"
                 ""
                 "The last frame is dumped to frame.ppm as a binary P6 PPM."
                 ""
@@ -1335,16 +1370,36 @@
 
 (defn -main
   [& args]
-  (let [rom (first args)]
-    (when (or (nil? rom) (#{"-h" "--help"} rom))
-      (print-usage (if (nil? rom) 1 0)))
-    (when (str/starts-with? rom "-")
+  (let [{:keys [core-id no-game help positional]}
+        (loop [a (vec args) opts {:core-id nil :no-game false :positional []}]
+          (if (empty? a)
+            opts
+            (case (first a)
+              "--core" (recur (subvec a 2) (assoc opts :core-id (keyword (second a))))
+              "--no-game" (recur (subvec a 1) (assoc opts :no-game true))
+              ("-h" "--help") (recur (subvec a 1) (assoc opts :help true))
+              (recur (subvec a 1) (update opts :positional conj (first a))))))
+        rom (first positional)
+        frames (or (some-> (second positional) parse-long) 180)]
+    (when (or help (and (nil? rom) (not no-game)))
+      (print-usage (if help 0 1)))
+    (when (and rom (str/starts-with? rom "-"))
       (log "jolt play: unknown option" rom)
       (print-usage 1))
-    (let [frames (or (some-> (second args) parse-long) 180)
+    (let [entry (when core-id
+                  (or (cores/core-by-id core-id)
+                      (do (println "unknown core:" core-id)
+                          (println "registered:" (mapv :id cores/cores))
+                          (System/exit 1))))
           sink (->PPMSink "frame.ppm")]
-      (if (setup! rom sink)
-        (do (run-frames! sink frames)
+      (if no-game
+        (do (setup-no-game! entry sink)
+            (run-frames! sink frames)
             (log "RUN OK"))
-        (log "load failed"))
+        (if (if entry
+              (setup! rom sink entry)
+              (setup! rom sink))
+          (do (run-frames! sink frames)
+              (log "RUN OK"))
+          (log "load failed")))
       (teardown! sink))))

@@ -38,7 +38,24 @@
     :exts [".gb" ".gbc" ".dmg" ".sgb"] :default? true}
    {:id :quicknes :so "quicknes_libretro.so" :exts [".nes"]}
    {:id :flycast   :so "flycast_libretro.so"
-    :exts [".cdi" ".gdi" ".chd" ".cue" ".m3u" ".elf" ".lst"]}])
+    :exts [".cdi" ".gdi" ".chd" ".cue" ".m3u" ".elf" ".lst"]}
+   ;; Lane 3 matrix: one core per system family (snes9x for SNES; bsnes is the
+   ;; accuracy fallback). Extensions are the curated, non-ambiguous subset each
+   ;; core owns; a `play --core <id>` override bypasses selection entirely, so
+   ;; the ambiguous ones (.cue/.bin/.zip) stay off the auto-select table.
+   {:id :snes9x :so "snes9x_libretro.so" :exts [".sfc" ".smc" ".fig" ".swc"]}
+   {:id :genesis-plus-gx :so "genesis_plus_gx_libretro.so"
+    :exts [".md" ".gen" ".smd" ".mdx" ".sg" ".gg" ".sms"]}
+   {:id :mgba :so "mgba_libretro.so" :exts [".gba"]}
+   {:id :stella :so "stella_libretro.so" :exts [".a26"]}
+   {:id :picodrive :so "picodrive_libretro.so" :exts [".32x"]}
+   {:id :beetle-psx :so "mednafen_psx_libretro.so" :exts [".pbp" ".ccd" ".toc"]}
+   {:id :fbneo :so "fbneo_libretro.so" :exts [".zip" ".7z"]}
+   {:id :2048 :so "2048_libretro.so" :exts []}
+   {:id :prboom :so "prboom_libretro.so" :exts [".wad" ".iwad"]}
+   {:id :sameboy :so "sameboy_libretro.so" :exts []}
+   {:id :mupen64plus-next :so "mupen64plus_next_libretro.so" :exts [".n64" ".z64" ".v64"]}
+   {:id :dosbox-pure :so "dosbox_pure_libretro.so" :exts [".dosz"]}])
 
 (defn core-by-id
   "Registry entry for a core id keyword, or nil."
