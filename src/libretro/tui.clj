@@ -132,6 +132,7 @@
       \x (press! run/JOYPAD-A)
       \a (press! run/JOYPAD-B)
       \s (press! run/JOYPAD-A)
+      \r (run/reset-core!)
       \q (reset! quit? true)
       nil)
 

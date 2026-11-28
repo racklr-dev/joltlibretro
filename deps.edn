@@ -16,6 +16,8 @@
                    :main-opts ["-m" "libretro.run"]}
          play-tui {:doc "live terminal frontend: ANSI half-block animation + keys"
                    :main-opts ["-m" "libretro.tui"]}
+         save-state {:doc "serialize/unserialize round-trip proof on a ROM"
+                     :main-opts ["-m" "libretro.savestate"]}
          play-gl  {:doc "Gtk3+GtkGLArea window frontend (software texture path)"
                    :main-opts ["-m" "libretro.gl"]}
          gl-test  {:doc "headless viewport-fit + keyboard-mapping regressions"

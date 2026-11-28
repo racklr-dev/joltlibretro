@@ -11,7 +11,9 @@
 ;; Core map keys (from load-core): :api-version :set-environment
 ;; :set-video-refresh :set-audio-sample :set-audio-sample-batch :set-input-poll
 ;; :set-input-state :init :deinit :get-system-info :get-av-info :load-game
-;; :run :unload-game
+;; :run :unload-game :reset :set-controller-port-device :serialize-size
+;; :serialize :unserialize :cheat-reset :cheat-set :get-region :get-memory-data
+;; :get-memory-size :load-game-special
 (ns libretro.cores
   (:require [clojure.string :as str]
             [jolt.ffi :as ffi]))
@@ -112,7 +114,41 @@
        (fn [] (f (s "retro_run"))))
      :unload-game
      (let [f (ffi/pointer-fn [] :void)]
-       (fn [] (f (s "retro_unload_game"))))}))
+       (fn [] (f (s "retro_unload_game"))))
+     :reset
+     (let [f (ffi/pointer-fn [] :void)]
+       (fn [] (f (s "retro_reset"))))
+     :set-controller-port-device
+     (let [f (ffi/pointer-fn [:uint :uint] :void)]
+       (fn [port device] (f (s "retro_set_controller_port_device") port device)))
+     :serialize-size
+     (let [f (ffi/pointer-fn [] :ulong)]
+       (fn [] (f (s "retro_serialize_size"))))
+     :serialize
+     (let [f (ffi/pointer-fn [:pointer :ulong] :bool)]
+       (fn [data len] (f (s "retro_serialize") data len)))
+     :unserialize
+     (let [f (ffi/pointer-fn [:pointer :ulong] :bool)]
+       (fn [data len] (f (s "retro_unserialize") data len)))
+     :cheat-reset
+     (let [f (ffi/pointer-fn [] :void)]
+       (fn [] (f (s "retro_cheat_reset"))))
+     :cheat-set
+     (let [f (ffi/pointer-fn [:uint :bool :pointer] :void)]
+       (fn [index enabled code] (f (s "retro_cheat_set") index enabled code)))
+     :get-region
+     (let [f (ffi/pointer-fn [] :uint)]
+       (fn [] (f (s "retro_get_region"))))
+     :get-memory-data
+     (let [f (ffi/pointer-fn [:uint] :pointer)]
+       (fn [id] (f (s "retro_get_memory_data") id)))
+     :get-memory-size
+     (let [f (ffi/pointer-fn [:uint] :ulong)]
+       (fn [id] (f (s "retro_get_memory_size") id)))
+     :load-game-special
+     (let [f (ffi/pointer-fn [:uint :pointer :ulong] :bool :blocking)]
+       (fn [game-type info num-info]
+         (f (s "retro_load_game_special") game-type info num-info)))}))
 
 (defn load-core-entry
   "dlopen a registry entry's .so into a core map."

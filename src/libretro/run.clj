@@ -435,6 +435,31 @@
      :fps          (ffi/read-field av av-info-t :fps)
      :sample-rate  (ffi/read-field av av-info-t :sample-rate)}))
 
+;; --- reset / save-state ------------------------------------------------------
+(defn reset-core!
+  "retro_reset: hard-reset the current game (keeps the loaded ROM)."
+  []
+  (core-call :reset)
+  (log "retro_reset done"))
+
+(defn save-state
+  "retro_serialize_size + retro_serialize into a byte-array; nil when the core
+  does not support serialization (size 0) or serialize returns false."
+  []
+  (let [n (core-call :serialize-size)]
+    (when (pos? n)
+      (ffi/with-alloc [buf n]
+        (when (core-call :serialize buf n)
+          (ffi/read-array buf :uint8 n))))))
+
+(defn load-state
+  "retro_unserialize from a byte-array captured by save-state; truthy on success."
+  [bytes]
+  (let [n (count bytes)]
+    (ffi/with-alloc [buf n]
+      (ffi/write-array buf bytes)
+      (core-call :unserialize buf n))))
+
 ;; --- video sink protocol: one emulation loop, N sinks chosen at runtime.
 ;; A sink acquires its display before retro_load_game (sink-start!), shows each
 ;; frame (sink-present!), pumps input/events to stay alive (sink-poll!), and
