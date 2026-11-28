@@ -46,6 +46,7 @@
           (run-n n)
           (let [size (run/core-call :serialize-size)
                 state (run/save-state)
+                save-ram (run/read-memory run/RETRO-MEMORY-SAVE-RAM)
                 h1 (hash-rgb @run/framebuffer)]
             (run-n m)
             (let [h2 (hash-rgb @run/framebuffer)
@@ -55,6 +56,7 @@
                     pass? (and ok (pos? size) (some? state) (= h2 h3))]
                 (println "serialize-size" size
                          "state-bytes" (when state (count state)))
+                (println "save-ram-bytes" (when save-ram (count save-ram)))
                 (println "frame@" n h1 "frame@" (+ n m) h2 "after-load" h3)
                 (println (if pass? "PASS" "FAIL"))
                 (System/exit (if pass? 0 1)))))

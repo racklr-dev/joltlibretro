@@ -77,6 +77,23 @@
 (def ^:const RETRO-ENVIRONMENT-SET-SYSTEM-AV-INFO 32)
 (def ^:const RETRO-ENVIRONMENT-SET-CONTROLLER-INFO 35)
 (def ^:const RETRO-ENVIRONMENT-SET-GEOMETRY 37)
+(def ^:const RETRO-ENVIRONMENT-SET-MESSAGE 6)
+(def ^:const RETRO-ENVIRONMENT-SET-PERFORMANCE-LEVEL 8)
+(def ^:const RETRO-ENVIRONMENT-GET-CONTENT-DIRECTORY 30)
+(def ^:const RETRO-ENVIRONMENT-SET-MESSAGE-EXT 60)
+;; 42 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
+(def ^:const RETRO-ENVIRONMENT-SET-SUPPORT-ACHIEVEMENTS 65578)
+
+;; retro_get_memory_data/size ids.
+(def ^:const RETRO-MEMORY-SAVE-RAM 0)
+(def ^:const RETRO-MEMORY-RTC 1)
+(def ^:const RETRO-MEMORY-SYSTEM-RAM 2)
+(def ^:const RETRO-MEMORY-VIDEO-RAM 3)
+
+;; retro_message_target values for SET_MESSAGE_EXT.
+(def ^:const RETRO-MESSAGE-TARGET-ALL 0)
+(def ^:const RETRO-MESSAGE-TARGET-OSD 1)
+(def ^:const RETRO-MESSAGE-TARGET-LOG 2)
 
 ;; retro_hw_context_type values the GL sink accepts / offers (libretro.h).
 (def ^:const RETRO-HW-CONTEXT-OPENGL 1)
@@ -116,6 +133,20 @@
 (def controller-info-t
   (ffi/layout [:struct [[:types :pointer]
                         [:num-types :uint]]]))
+
+;; retro_message {const char *msg; unsigned frames}.
+(def message-t
+  (ffi/layout [:struct [[:msg :pointer]
+                        [:frames :uint]]]))
+
+;; retro_message_ext, the fields this frontend reads (msg/duration/priority/
+;; level/target). The trailing progress byte is not read.
+(def message-ext-t
+  (ffi/layout [:struct [[:msg :pointer]
+                        [:duration :uint]
+                        [:priority :uint]
+                        [:level :int]
+                        [:target :int]]]))
 
 ;; struct retro_log_callback { retro_log_printf_t log; }.
 (def retro-log-callback-t
@@ -206,6 +237,8 @@
 (def shutdown-requested (atom false))
 ;; Latest geometry announced via SET_SYSTEM_AV_INFO / SET_GEOMETRY.
 (def core-geometry (atom nil))
+;; The ROM path being loaded; GET_CONTENT_DIRECTORY answers with its directory.
+(def current-rom-path (atom nil))
 
 ;; --- pixel decode -----------------------------------------------------------
 (defn scale5 [v] (bit-or (bit-shift-left v 3) (bit-shift-right v 2)))
@@ -395,6 +428,41 @@
         (log "[env] SHUTDOWN")
         true)
 
+    ;; Core shows an on-screen message (legacy API).
+    (= cmd RETRO-ENVIRONMENT-SET-MESSAGE)
+    (do (let [m (ffi/read-field data message-t :msg)]
+          (log "[env] MESSAGE" (when (and m (not (zero? m))) (ffi/ptr->string m))))
+        true)
+
+    ;; Core shows an on-screen/log message (extended API).
+    (= cmd RETRO-ENVIRONMENT-SET-MESSAGE-EXT)
+    (do (let [m (ffi/read-field data message-ext-t :msg)
+              target (ffi/read-field data message-ext-t :target)]
+          (log "[env] MESSAGE_EXT target" target
+               (when (and m (not (zero? m))) (ffi/ptr->string m))))
+        true)
+
+    ;; Core declares it supports achievements.
+    (= cmd RETRO-ENVIRONMENT-SET-SUPPORT-ACHIEVEMENTS)
+    (do (log "[env] SET_SUPPORT_ACHIEVEMENTS" (ffi/read data :bool))
+        true)
+
+    ;; Core gives a performance hint; informational.
+    (= cmd RETRO-ENVIRONMENT-SET-PERFORMANCE-LEVEL)
+    (do (log "[env] SET_PERFORMANCE_LEVEL" (ffi/read data :uint))
+        true)
+
+    ;; Where the current content lives (dir of the loaded ROM).
+    (= cmd RETRO-ENVIRONMENT-GET-CONTENT-DIRECTORY)
+    (let [rom @current-rom-path
+          dir (if rom
+                (let [i (str/last-index-of rom "/")]
+                  (if (and i (pos? i)) (subs rom 0 i) "."))
+                ".")]
+      (ffi/write data :pointer (ffi/string->ptr dir))
+      (log "[env] GET_CONTENT_DIRECTORY" dir)
+      true)
+
     :else
     (do (when (and (< cmd 100)
                    (not (contains? @env-cmds-seen cmd)))
@@ -567,6 +635,16 @@
       (ffi/write-array buf bytes)
       (core-call :unserialize buf n))))
 
+(defn read-memory
+  "retro_get_memory_size + retro_get_memory_data for a RETRO_MEMORY_* id into a
+  byte-array; nil when the core has no such memory block."
+  [id]
+  (let [n (core-call :get-memory-size id)]
+    (when (pos? n)
+      (let [p (core-call :get-memory-data id)]
+        (when (and p (not (zero? p)))
+          (ffi/read-array p :uint8 n))))))
+
 ;; --- video sink protocol: one emulation loop, N sinks chosen at runtime.
 ;; A sink acquires its display before retro_load_game (sink-start!), shows each
 ;; frame (sink-present!), pumps input/events to stay alive (sink-poll!), and
@@ -595,6 +673,7 @@
   (reset! screen-rotation 0)
   (reset! shutdown-requested false)
   (reset! core-geometry nil)
+  (reset! current-rom-path rom)
   (call-with-core-output-quiet
     (fn []
       (sink-start! sink)
