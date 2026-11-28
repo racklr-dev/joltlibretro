@@ -1281,6 +1281,13 @@
   (start-core! entry nil sink)
   true)
 
+(defn setup-special!
+  "Like setup!, but loads a subsystem/multi-file game: start the core, then
+  retro_load_game_special(game-type, infos). Returns load-game-special's bool."
+  [game-type roms sink entry]
+  (start-core! entry (first roms) sink)
+  (load-game-special game-type (map (fn [p] {:path p}) roms)))
+
 (defn teardown!
   "Unload the game, deinit the core, free the callables, release the sink.
   Safe to call once."
@@ -1348,6 +1355,7 @@
                 "  jolt play -- <rom> [frames]"
                 "  jolt play --core <id> -- <rom> [frames]"
                 "  jolt play --core <id> --no-game [frames]"
+                "  jolt play --core <id> --subsystem <type> -- <rom1> <rom2>"
                 "  jolt play -- --help"
                 ""
                 "Arguments:"
@@ -1355,6 +1363,7 @@
                 "  [frames]   frames to run headless (default 180)"
                 "  --core id  force a core by registry id (info lists them)"
                 "  --no-game  content-less core: no ROM, needs --core"
+                "  --subsystem <type>  load a multi-file/subsystem game (needs --core)"
                 ""
                 "The last frame is dumped to frame.ppm as a binary P6 PPM."
                 ""
@@ -1370,15 +1379,17 @@
 
 (defn -main
   [& args]
-  (let [{:keys [core-id no-game help positional]}
-        (loop [a (vec args) opts {:core-id nil :no-game false :positional []}]
+  (let [{:keys [core-id no-game subsystem help positional]}
+        (loop [a (vec args) opts {:core-id nil :no-game false :subsystem nil :positional []}]
           (if (empty? a)
             opts
             (case (first a)
               "--core" (recur (subvec a 2) (assoc opts :core-id (keyword (second a))))
               "--no-game" (recur (subvec a 1) (assoc opts :no-game true))
+              "--subsystem" (recur (subvec a 2) (assoc opts :subsystem (second a)))
               ("-h" "--help") (recur (subvec a 1) (assoc opts :help true))
               (recur (subvec a 1) (update opts :positional conj (first a))))))
+        subsystem-id (when subsystem (parse-long subsystem))
         rom (first positional)
         frames (or (some-> (second positional) parse-long) 180)]
     (when (or help (and (nil? rom) (not no-game)))
@@ -1386,16 +1397,31 @@
     (when (and rom (str/starts-with? rom "-"))
       (log "jolt play: unknown option" rom)
       (print-usage 1))
+    (when (and subsystem (not (integer? subsystem-id)))
+      (log "jolt play: --subsystem needs a numeric game type, got" subsystem)
+      (print-usage 1))
+    (when (and subsystem (not core-id))
+      (log "jolt play: --subsystem needs --core <id>")
+      (print-usage 1))
     (let [entry (when core-id
                   (or (cores/core-by-id core-id)
                       (do (println "unknown core:" core-id)
                           (println "registered:" (mapv :id cores/cores))
                           (System/exit 1))))
           sink (->PPMSink "frame.ppm")]
-      (if no-game
+      (cond
+        no-game
         (do (setup-no-game! entry sink)
             (run-frames! sink frames)
             (log "RUN OK"))
+
+        subsystem
+        (if (setup-special! subsystem-id positional sink entry)
+          (do (run-frames! sink frames)
+              (log "RUN OK"))
+          (log "load failed"))
+
+        :else
         (if (if entry
               (setup! rom sink entry)
               (setup! rom sink))
