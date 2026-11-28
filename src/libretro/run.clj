@@ -538,16 +538,42 @@
   (sink-frame-begin! [_] nil))
 
 ;; --- main -------------------------------------------------------------------
+(defn print-usage
+  "Print jolt play usage to stdout and exit with code."
+  [code]
+  (doseq [line ["jolt play - load a ROM and run frames into a PPM framebuffer"
+                ""
+                "Usage:"
+                "  jolt play -- <rom> [frames]"
+                "  jolt play -- --help"
+                ""
+                "Arguments:"
+                "  <rom>      path to a ROM file (core auto-selected by extension)"
+                "  [frames]   frames to run headless (default 180)"
+                ""
+                "The last frame is dumped to frame.ppm as a binary P6 PPM."
+                ""
+                "Related tasks:"
+                "  jolt play-tui -- <rom>   live terminal frontend"
+                "  jolt play-gl  -- <rom>   Gtk3 window frontend"
+                "  jolt smoke               core info, no ROM"
+                "  jolt flycast-smoke       flycast core info, no ROM"]]
+    (println line))
+  (flush)
+  (System/exit code))
+
 (defn -main
   [& args]
-  (let [rom (first args)
-        frames (or (some-> (second args) parse-long) 180)
-        sink (->PPMSink "frame.ppm")]
-    (when-not rom
-      (log "usage: jolt play -- <rom> [frames]")
-      (System/exit 1))
-    (if (setup! rom sink)
-      (do (run-frames! sink frames)
-          (log "RUN OK"))
-      (log "load failed"))
-    (teardown! sink)))
+  (let [rom (first args)]
+    (when (or (nil? rom) (#{"-h" "--help"} rom))
+      (print-usage (if (nil? rom) 1 0)))
+    (when (str/starts-with? rom "-")
+      (log "jolt play: unknown option" rom)
+      (print-usage 1))
+    (let [frames (or (some-> (second args) parse-long) 180)
+          sink (->PPMSink "frame.ppm")]
+      (if (setup! rom sink)
+        (do (run-frames! sink frames)
+            (log "RUN OK"))
+        (log "load failed"))
+      (teardown! sink))))
