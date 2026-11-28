@@ -85,10 +85,48 @@
 (def ^:const RETRO-ENVIRONMENT-SET-SUPPORT-ACHIEVEMENTS 65578)
 (def ^:const RETRO-ENVIRONMENT-GET-INPUT-MAX-USERS 61)
 ;; 36 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
-(def ^:const RETRO-ENVIRONMENT-SET-MEMORY-MAPS 65636)
+(def ^:const RETRO-ENVIRONMENT-SET-MEMORY-MAPS 65572)
 ;; 81 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
 (def ^:const RETRO-ENVIRONMENT-GET-TARGET-SAMPLE-RATE 65617)
 (def ^:const TARGET-SAMPLE-RATE 48000)
+(def ^:const RETRO-ENVIRONMENT-GET-OVERSCAN 2)
+(def ^:const RETRO-ENVIRONMENT-SET-KEYBOARD-CALLBACK 12)
+(def ^:const RETRO-ENVIRONMENT-SET-DISK-CONTROL-INTERFACE 13)
+(def ^:const RETRO-ENVIRONMENT-GET-LIBRETRO-PATH 19)
+(def ^:const RETRO-ENVIRONMENT-SET-FRAME-TIME-CALLBACK 21)
+(def ^:const RETRO-ENVIRONMENT-SET-AUDIO-CALLBACK 22)
+(def ^:const RETRO-ENVIRONMENT-GET-RUMBLE-INTERFACE 23)
+(def ^:const RETRO-ENVIRONMENT-GET-INPUT-DEVICE-CAPABILITIES 24)
+(def ^:const RETRO-ENVIRONMENT-GET-PERF-INTERFACE 28)
+(def ^:const RETRO-ENVIRONMENT-SET-PROC-ADDRESS-CALLBACK 33)
+(def ^:const RETRO-ENVIRONMENT-SET-SUBSYSTEM-INFO 34)
+(def ^:const RETRO-ENVIRONMENT-GET-USERNAME 38)
+(def ^:const RETRO-ENVIRONMENT-GET-LANGUAGE 39)
+(def ^:const RETRO-ENVIRONMENT-SET-SERIALIZATION-QUIRKS 44)
+;; 45 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
+(def ^:const RETRO-ENVIRONMENT-GET-VFS-INTERFACE 65581)
+(def ^:const RETRO-ENVIRONMENT-GET-CORE-OPTIONS-VERSION 52)
+(def ^:const RETRO-ENVIRONMENT-SET-CORE-OPTIONS 53)
+(def ^:const RETRO-ENVIRONMENT-SET-CORE-OPTIONS-INTL 54)
+(def ^:const RETRO-ENVIRONMENT-SET-CORE-OPTIONS-DISPLAY 55)
+(def ^:const RETRO-ENVIRONMENT-GET-DISK-CONTROL-INTERFACE-VERSION 57)
+(def ^:const RETRO-ENVIRONMENT-SET-DISK-CONTROL-EXT-INTERFACE 58)
+(def ^:const RETRO-ENVIRONMENT-GET-MESSAGE-INTERFACE-VERSION 59)
+(def ^:const RETRO-ENVIRONMENT-SET-AUDIO-BUFFER-STATUS-CALLBACK 62)
+(def ^:const RETRO-ENVIRONMENT-SET-MINIMUM-AUDIO-LATENCY 63)
+(def ^:const RETRO-ENVIRONMENT-SET-FASTFORWARDING-OVERRIDE 64)
+(def ^:const RETRO-ENVIRONMENT-SET-CONTENT-INFO-OVERRIDE 65)
+(def ^:const RETRO-ENVIRONMENT-GET-GAME-INFO-EXT 66)
+(def ^:const RETRO-ENVIRONMENT-SET-CORE-OPTIONS-V2 67)
+(def ^:const RETRO-ENVIRONMENT-SET-CORE-OPTIONS-V2-INTL 68)
+(def ^:const RETRO-ENVIRONMENT-SET-CORE-OPTIONS-UPDATE-DISPLAY-CALLBACK 69)
+(def ^:const RETRO-ENVIRONMENT-SET-VARIABLE 70)
+;; 72 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
+(def ^:const RETRO-ENVIRONMENT-GET-SAVESTATE-CONTEXT 65608)
+(def ^:const RETRO-ENVIRONMENT-GET-JIT-CAPABLE 74)
+;; 86 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
+(def ^:const RETRO-ENVIRONMENT-GET-MEMORY-STATUS 65622)
+(def ^:const RETRO-ENVIRONMENT-SET-SERIALIZATION-QUIRKS-2 87)
 
 ;; retro_get_memory_data/size ids.
 (def ^:const RETRO-MEMORY-SAVE-RAM 0)
@@ -174,6 +212,101 @@
 ;; struct retro_log_callback { retro_log_printf_t log; }.
 (def retro-log-callback-t
   (ffi/layout [:struct [[:log :pointer]]]))
+
+;; struct retro_rumble_interface { retro_set_rumble_state_t set_rumble_state; }.
+(def rumble-interface-t
+  (ffi/layout [:struct [[:set-rumble-state :pointer]]]))
+
+;; struct retro_game_info_ext (x86-64): 7 string ptrs, data ptr, size_t, two bools.
+(def game-info-ext-t
+  (ffi/layout [:struct [[:full-path :pointer]
+                        [:archive-path :pointer]
+                        [:archive-file :pointer]
+                        [:dir :pointer]
+                        [:name :pointer]
+                        [:ext :pointer]
+                        [:meta :pointer]
+                        [:data :pointer]
+                        [:size :ulong]
+                        [:file-in-archive :bool]
+                        [:persistent-data :bool]]]))
+
+;; struct retro_system_content_info_override (x86-64).
+(def content-info-override-t
+  (ffi/layout [:struct [[:extensions :pointer]
+                        [:need-fullpath :bool]
+                        [:persistent-data :bool]]]))
+
+;; struct retro_core_option_value { const char *value; const char *label; }.
+(def core-option-value-t
+  (ffi/layout [:struct [[:value :pointer]
+                        [:label :pointer]]]))
+
+;; struct retro_core_option_v2_definition (x86-64): 6 string ptrs, values[128],
+;; default_value. RETRO_NUM_CORE_OPTION_VALUES_MAX is 128 in libretro.h.
+(def core-option-v2-definition-t
+  (ffi/layout [:struct [[:key :pointer]
+                        [:desc :pointer]
+                        [:info :pointer]
+                        [:desc-categorized :pointer]
+                        [:info-categorized :pointer]
+                        [:category-key :pointer]
+                        [:values [:array [:struct [[:value :pointer]
+                                                   [:label :pointer]]] 128]]
+                        [:default-value :pointer]]]))
+
+;; struct retro_core_option_definition (legacy): 3 string ptrs, values[128], default.
+(def core-option-definition-t
+  (ffi/layout [:struct [[:key :pointer]
+                        [:desc :pointer]
+                        [:info :pointer]
+                        [:values [:array [:struct [[:value :pointer]
+                                                   [:label :pointer]]] 128]]
+                        [:default-value :pointer]]]))
+
+;; struct retro_core_option_v2_category { key; desc; info; }.
+(def core-option-v2-category-t
+  (ffi/layout [:struct [[:key :pointer]
+                        [:desc :pointer]
+                        [:info :pointer]]]))
+
+;; struct retro_core_options_v2 { categories*; definitions*; }.
+(def core-options-v2-t
+  (ffi/layout [:struct [[:categories :pointer]
+                        [:definitions :pointer]]]))
+
+;; struct retro_core_options_v2_intl { us*; local*; }.
+(def core-options-v2-intl-t
+  (ffi/layout [:struct [[:us :pointer]
+                        [:local :pointer]]]))
+
+;; struct retro_core_option_display { key; visible bool; }.
+(def core-option-display-t
+  (ffi/layout [:struct [[:key :pointer]
+                        [:visible :bool]]]))
+
+;; struct retro_subsystem_memory_info { extension; type u32; }.
+(def subsystem-memory-info-t
+  (ffi/layout [:struct [[:extension :pointer]
+                        [:type :uint]]]))
+
+;; struct retro_subsystem_rom_info { desc; valid_extensions; 3 bools; memory*; num u32; }.
+(def subsystem-rom-info-t
+  (ffi/layout [:struct [[:desc :pointer]
+                        [:valid-extensions :pointer]
+                        [:need-fullpath :bool]
+                        [:block-extract :bool]
+                        [:required :bool]
+                        [:memory :pointer]
+                        [:num-memory :uint]]]))
+
+;; struct retro_subsystem_info { desc; ident; roms*; num_roms u32; id u32; }.
+(def subsystem-info-t
+  (ffi/layout [:struct [[:desc :pointer]
+                        [:ident :pointer]
+                        [:roms :pointer]
+                        [:num-roms :uint]
+                        [:id :uint]]]))
 
 ;; Variadic log trampoline: retro_log_printf_t is (level, fmt, ...); jolt.ffi's
 ;; foreign-callable cannot read C varargs, so a tiny C shim (built by
@@ -262,6 +395,13 @@
 (def core-geometry (atom nil))
 ;; The ROM path being loaded; GET_CONTENT_DIRECTORY answers with its directory.
 (def current-rom-path (atom nil))
+;; The retro_game_info_ext answer, built during load-game so GET_GAME_INFO_EXT
+;; hands the core path metadata (dir/name/ext) plus the data buffer. The struct
+;; and its strings are caller-owned allocations leaked for the life of the
+;; process (one per load, tiny), matching the GET_SYSTEM_DIRECTORY path-string
+;; pattern; the data pointer is only valid while load-game runs (persistent_data
+;; is false).
+(def game-info-ext-answer (atom nil))
 
 ;; --- pixel decode -----------------------------------------------------------
 (defn scale5 [v] (bit-or (bit-shift-left v 3) (bit-shift-right v 2)))
@@ -285,8 +425,37 @@
          (scale5 (bit-and (bit-shift-right p 5) 31))
          (scale5 (bit-and p 31))]))))
 
+;; --- core option table walks -----------------------------------------------
+(defn log-core-option-definitions
+  "Walk a NULL-terminated array of core option definitions (key==NULL ends it)
+  and log each option's key/default/desc once. layout is either
+  core-option-v2-definition-t or core-option-definition-t (same field names)."
+  [defs layout]
+  (let [sz (ffi/layout-size layout)]
+    (loop [i 0]
+      (let [p (ffi/slice defs (* i sz))
+            k (ffi/read-field p layout :key)]
+        (when (and k (not (zero? k)))
+          (let [d (ffi/read-field p layout :desc)
+                dv (ffi/read-field p layout :default-value)]
+            (log "[env]   option" (ffi/ptr->string k)
+                 "=" (when (and dv (not (zero? dv))) (ffi/ptr->string dv))
+                 "-" (when (and d (not (zero? d))) (ffi/ptr->string d)))
+            (recur (inc i))))))))
+
+(defn log-core-option-categories
+  "Walk a NULL-terminated retro_core_option_v2_category array and log keys."
+  [cats]
+  (let [sz (ffi/layout-size core-option-v2-category-t)]
+    (loop [i 0]
+      (let [p (ffi/slice cats (* i sz))
+            k (ffi/read-field p core-option-v2-category-t :key)]
+        (when (and k (not (zero? k)))
+          (log "[env]   category" (ffi/ptr->string k))
+          (recur (inc i)))))))
+
 ;; --- environment callback ---------------------------------------------------
-(declare sink-hw-render! sink-frame-begin!)
+(declare sink-hw-render! sink-frame-begin! set-rumble-state-cb)
 
 (defn environment
   "retro_environment_t: bool (*)(unsigned cmd, void *data)."
@@ -514,6 +683,272 @@
     (do (ffi/write data :uint TARGET-SAMPLE-RATE)
         true)
 
+    ;; Does the frontend crop overscan borders? No (sinks show the full frame).
+    (= cmd RETRO-ENVIRONMENT-GET-OVERSCAN)
+    (do (ffi/write data :bool false)
+        true)
+
+    ;; Core provides a keyboard callback; accepted, but this host drives the
+    ;; joypad only, so the callback is never invoked.
+    (= cmd RETRO-ENVIRONMENT-SET-KEYBOARD-CALLBACK)
+    (do (log "[env] SET_KEYBOARD_CALLBACK")
+        true)
+
+    ;; Core provides disk-swap callbacks (legacy). Accepted: single-disc loads
+    ;; never need them, and a multi-disc CD core can still be driven by its own
+    ;; internal track list for the smoke tests.
+    (= cmd RETRO-ENVIRONMENT-SET-DISK-CONTROL-INTERFACE)
+    (do (log "[env] SET_DISK_CONTROL_INTERFACE accepted")
+        true)
+
+    ;; Path to the frontend library/binary.
+    (= cmd RETRO-ENVIRONMENT-GET-LIBRETRO-PATH)
+    (do (ffi/write data :pointer (ffi/string->ptr (str cores/repo-home "/")))
+        (log "[env] GET_LIBRETRO_PATH" cores/repo-home)
+        true)
+
+    ;; Core provides a frame-time callback. Accepted; the headless pump runs as
+    ;; fast as it can and doesn't consult it (a live sink can later).
+    (= cmd RETRO-ENVIRONMENT-SET-FRAME-TIME-CALLBACK)
+    (do (log "[env] SET_FRAME_TIME_CALLBACK accepted")
+        true)
+
+    ;; Core provides an async-audio callback. This headless frontend has no
+    ;; audio device, so decline: the core must fall back to audio_sample/batch
+    ;; (which are wired as no-op counters), per the libretro.h contract.
+    (= cmd RETRO-ENVIRONMENT-SET-AUDIO-CALLBACK)
+    (do (log "[env] SET_AUDIO_CALLBACK declined (no audio device)")
+        false)
+
+    ;; Frontend fills retro_rumble_interface; this host has no motors, so the
+    ;; set_rumble_state always reports false.
+    (= cmd RETRO-ENVIRONMENT-GET-RUMBLE-INTERFACE)
+    (do (ffi/write-field data rumble-interface-t :set-rumble-state set-rumble-state-cb)
+        (log "[env] GET_RUMBLE_INTERFACE provided (no-op)")
+        true)
+
+    ;; Bitmask of RETRO_DEVICE_* the frontend supports: JOYPAD only.
+    (= cmd RETRO-ENVIRONMENT-GET-INPUT-DEVICE-CAPABILITIES)
+    (do (ffi/write data :uint64 (bit-shift-left 1 RETRO-DEVICE-JOYPAD))
+        true)
+
+    ;; Performance counters: not instrumented, decline.
+    (= cmd RETRO-ENVIRONMENT-GET-PERF-INTERFACE)
+    (do (log "[env] GET_PERF_INTERFACE declined")
+        false)
+
+    ;; Core provides retro_get_proc_address (GL function lookup); accepted.
+    (= cmd RETRO-ENVIRONMENT-SET-PROC-ADDRESS-CALLBACK)
+    (do (log "[env] SET_PROC_ADDRESS_CALLBACK")
+        true)
+
+    ;; Core publishes its subsystem table (arcade/multi-file sets); walk + log once.
+    (= cmd RETRO-ENVIRONMENT-SET-SUBSYSTEM-INFO)
+    (do (when-not (contains? @env-cmds-seen cmd)
+          (swap! env-cmds-seen conj cmd)
+          (let [sz (ffi/layout-size subsystem-info-t)]
+            (loop [i 0]
+              (let [p (ffi/slice data (* i sz))
+                    desc (ffi/read-field p subsystem-info-t :desc)]
+                (when (and desc (not (zero? desc)))
+                  (let [ident (ffi/read-field p subsystem-info-t :ident)]
+                    (log "[env]   subsystem" i
+                         (ffi/ptr->string desc)
+                         "ident" (when (and ident (not (zero? ident))) (ffi/ptr->string ident))
+                         "roms" (ffi/read-field p subsystem-info-t :num-roms)
+                         "id" (ffi/read-field p subsystem-info-t :id))
+                    (recur (inc i))))))))
+        true)
+
+    ;; System username, for netplay/save metadata.
+    (= cmd RETRO-ENVIRONMENT-GET-USERNAME)
+    (do (ffi/write data :pointer (ffi/string->ptr (or (System/getenv "USER") "player")))
+        true)
+
+    ;; retro_language id; 0 = English.
+    (= cmd RETRO-ENVIRONMENT-GET-LANGUAGE)
+    (do (ffi/write data :uint 0)
+        true)
+
+    ;; Core announces serialization quirks (u64 bitmask); informational.
+    (= cmd RETRO-ENVIRONMENT-SET-SERIALIZATION-QUIRKS)
+    (do (log "[env] SET_SERIALIZATION_QUIRKS" (ffi/read data :uint64))
+        true)
+
+    ;; Second-generation serialization quirks.
+    (= cmd RETRO-ENVIRONMENT-SET-SERIALIZATION-QUIRKS-2)
+    (do (log "[env] SET_SERIALIZATION_QUIRKS_2" (ffi/read data :uint64))
+        true)
+
+    ;; VFS interface: decline so cores fall back to libc file I/O, which is
+    ;; exactly what a headless host wants (no sandboxing, no redirection).
+    (= cmd RETRO-ENVIRONMENT-GET-VFS-INTERFACE)
+    (do (log "[env] GET_VFS_INTERFACE declined (libc passthrough)")
+        false)
+
+    ;; Core options API version the frontend speaks: 2 (categorized V2).
+    (= cmd RETRO-ENVIRONMENT-GET-CORE-OPTIONS-VERSION)
+    (do (ffi/write data :uint 2)
+        true)
+
+    ;; Legacy core option table (NULL-terminated retro_core_option_definition*).
+    ;; data may be NULL = "remove all existing options" (libretro.h).
+    (= cmd RETRO-ENVIRONMENT-SET-CORE-OPTIONS)
+    (if (ffi/null? data)
+      (do (log "[env] SET_CORE_OPTIONS (NULL: no options)")
+          true)
+      (do (when-not (contains? @env-cmds-seen cmd)
+            (swap! env-cmds-seen conj cmd)
+            (log "[env] SET_CORE_OPTIONS")
+            (log-core-option-definitions data core-option-definition-t))
+          true))
+
+    ;; Legacy internationalized options: {us, local}; log the us table.
+    (= cmd RETRO-ENVIRONMENT-SET-CORE-OPTIONS-INTL)
+    (do (when-not (contains? @env-cmds-seen cmd)
+          (swap! env-cmds-seen conj cmd)
+          (let [us (ffi/read-field data core-options-v2-intl-t :us)]
+            (log "[env] SET_CORE_OPTIONS_INTL")
+            (when (and us (not (zero? us)))
+              (log-core-option-definitions us core-option-definition-t))))
+        true)
+
+    ;; Core sets per-option visibility (hint only); accept + log once.
+    (= cmd RETRO-ENVIRONMENT-SET-CORE-OPTIONS-DISPLAY)
+    (do (let [k (ffi/read-field data core-option-display-t :key)]
+          (log "[env] SET_CORE_OPTIONS_DISPLAY"
+               (when (and k (not (zero? k))) (ffi/ptr->string k))
+               "visible" (ffi/read-field data core-option-display-t :visible)))
+        true)
+
+    ;; Disk control interface version: 1 = use the EXT interface.
+    (= cmd RETRO-ENVIRONMENT-GET-DISK-CONTROL-INTERFACE-VERSION)
+    (do (ffi/write data :uint 1)
+        true)
+
+    ;; Extended disk control (multi-disc CD with image paths/labels); accepted.
+    (= cmd RETRO-ENVIRONMENT-SET-DISK-CONTROL-EXT-INTERFACE)
+    (do (log "[env] SET_DISK_CONTROL_EXT_INTERFACE accepted")
+        true)
+
+    ;; Message interface version: 1 = SET_MESSAGE_EXT supported.
+    (= cmd RETRO-ENVIRONMENT-GET-MESSAGE-INTERFACE-VERSION)
+    (do (ffi/write data :uint 1)
+        true)
+
+    ;; Core provides an audio buffer status callback; accepted (not driven).
+    (= cmd RETRO-ENVIRONMENT-SET-AUDIO-BUFFER-STATUS-CALLBACK)
+    (do (log "[env] SET_AUDIO_BUFFER_STATUS_CALLBACK accepted")
+        true)
+
+    ;; Core requests a minimum audio latency; accept the hint.
+    (= cmd RETRO-ENVIRONMENT-SET-MINIMUM-AUDIO-LATENCY)
+    (do (log "[env] SET_MINIMUM_AUDIO_LATENCY" (ffi/read data :double))
+        true)
+
+    ;; Core overrides fast-forwarding; accept + log.
+    (= cmd RETRO-ENVIRONMENT-SET-FASTFORWARDING-OVERRIDE)
+    (do (log "[env] SET_FASTFORWARDING_OVERRIDE")
+        true)
+
+    ;; Core publishes content-info overrides (per-extension load semantics).
+    ;; Walk + log once, then accept.
+    (= cmd RETRO-ENVIRONMENT-SET-CONTENT-INFO-OVERRIDE)
+    (if (ffi/null? data)
+      ;; NULL data = "is this call available?" probe (libretro.h).
+      (do (log "[env] SET_CONTENT_INFO_OVERRIDE (availability probe)")
+          true)
+      (do (when-not (contains? @env-cmds-seen cmd)
+            (swap! env-cmds-seen conj cmd)
+            (let [sz (ffi/layout-size content-info-override-t)]
+              (log "[env] SET_CONTENT_INFO_OVERRIDE")
+              (loop [i 0]
+                (let [p (ffi/slice data (* i sz))
+                      exts (ffi/read-field p content-info-override-t :extensions)]
+                  (when (and exts (not (zero? exts)))
+                    (log "[env]   override" (ffi/ptr->string exts)
+                         "fullpath" (ffi/read-field p content-info-override-t :need-fullpath)
+                         "persistent" (ffi/read-field p content-info-override-t :persistent-data))
+                    (recur (inc i)))))))
+          true))
+
+    ;; Core asks for extended info about the loaded game (dir/name/ext/data).
+    ;; Hand it the retro_game_info_ext built during load-game.
+    (= cmd RETRO-ENVIRONMENT-GET-GAME-INFO-EXT)
+    (if-let [ext @game-info-ext-answer]
+      (do (ffi/write data :pointer ext)
+          true)
+      (do (log "[env] GET_GAME_INFO_EXT (no game loaded)")
+          false))
+
+    ;; V2 core options: {categories, definitions}; log both once, accept.
+    (= cmd RETRO-ENVIRONMENT-SET-CORE-OPTIONS-V2)
+    (if (ffi/null? data)
+      (do (log "[env] SET_CORE_OPTIONS_V2 (NULL: no options)")
+          true)
+      (do (when-not (contains? @env-cmds-seen cmd)
+            (swap! env-cmds-seen conj cmd)
+            (log "[env] SET_CORE_OPTIONS_V2")
+            (let [cats (ffi/read-field data core-options-v2-t :categories)
+                  defs (ffi/read-field data core-options-v2-t :definitions)]
+              (when (and cats (not (zero? cats)))
+                (log-core-option-categories cats))
+              (when (and defs (not (zero? defs)))
+                (log-core-option-definitions defs core-option-v2-definition-t))))
+          true))
+
+    ;; V2 internationalized options: {us, local}; log the us table.
+    (= cmd RETRO-ENVIRONMENT-SET-CORE-OPTIONS-V2-INTL)
+    (if (ffi/null? data)
+      (do (log "[env] SET_CORE_OPTIONS_V2_INTL (NULL: no options)")
+          true)
+      (do (when-not (contains? @env-cmds-seen cmd)
+            (swap! env-cmds-seen conj cmd)
+            (log "[env] SET_CORE_OPTIONS_V2_INTL")
+            (let [us (ffi/read-field data core-options-v2-intl-t :us)]
+              (when (and us (not (zero? us)))
+                (let [cats (ffi/read-field us core-options-v2-t :categories)
+                      defs (ffi/read-field us core-options-v2-t :definitions)]
+                  (when (and cats (not (zero? cats)))
+                    (log-core-option-categories cats))
+                  (when (and defs (not (zero? defs)))
+                    (log-core-option-definitions defs core-option-v2-definition-t))))))
+          true))
+
+    ;; Core registers a callback to re-evaluate option visibility; accept.
+    (= cmd RETRO-ENVIRONMENT-SET-CORE-OPTIONS-UPDATE-DISPLAY-CALLBACK)
+    (do (log "[env] SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK accepted")
+        true)
+
+    ;; Core is changing an option's value (in-core hotkey/migration); accept
+    ;; and log key=value. data may be NULL = "is this call available?" probe
+    ;; (libretro.h), in which case answer true without reading.
+    (= cmd RETRO-ENVIRONMENT-SET-VARIABLE)
+    (if (ffi/null? data)
+      (do (log "[env] SET_VARIABLE (availability probe)")
+          true)
+      (let [k (ffi/read-field data retro-variable-t :key)
+            v (ffi/read-field data retro-variable-t :value)]
+        (log "[env] SET_VARIABLE"
+             (when (and k (not (zero? k))) (ffi/ptr->string k))
+             "=" (when (and v (not (zero? v))) (ffi/ptr->string v)))
+        true))
+
+    ;; Savestate context (frontend-owned metadata for state files): none.
+    (= cmd RETRO-ENVIRONMENT-GET-SAVESTATE-CONTEXT)
+    (do (ffi/write data :uint 0)
+        true)
+
+    ;; JIT capability: this frontend doesn't provide a JIT.
+    (= cmd RETRO-ENVIRONMENT-GET-JIT-CAPABLE)
+    (do (ffi/write data :bool false)
+        true)
+
+    ;; Memory status (out struct): report no tracked blocks yet.
+    (= cmd RETRO-ENVIRONMENT-GET-MEMORY-STATUS)
+    (do (log "[env] GET_MEMORY_STATUS")
+        false)
+
     :else
     (do (when (and (< cmd 100)
                    (not (contains? @env-cmds-seen cmd)))
@@ -604,10 +1039,51 @@
 (def audio-batch-cb
   (ffi/foreign-callable audio-batch [:pointer :ulong] :ulong :collect-safe))
 
+;; --- rumble -----------------------------------------------------------------
+;; This host has no rumble motors; GET_RUMBLE_INTERFACE still answers true with
+;; a set_rumble_state that always reports false, so cores probing for the
+;; interface don't error out.
+(defn set-rumble-state
+  "retro_set_rumble_state_t: no motors on this host, always false."
+  [_port _effect _strength]
+  false)
+(def set-rumble-state-cb
+  (ffi/foreign-callable set-rumble-state [:uint :uint :uint16] :bool :collect-safe))
+
 ;; --- loading ----------------------------------------------------------------
+(defn build-game-info-ext
+  "Allocate a retro_game_info_ext (persistent, caller-owned) describing the ROM
+  being loaded: full_path, dir, name (basename minus extension), ext (lowercase
+  with dot), and the data buffer when the core was handed bytes. The struct and
+  its strings are leaked for the life of the process - one tiny allocation per
+  load - because the core may read them any time during retro_load_game."
+  [rom-path n data-ptr]
+  (let [slash (str/last-index-of rom-path "/")
+        dir (if (and slash (pos? slash)) (subs rom-path 0 slash) ".")
+        base (if (and slash (< (inc slash) (count rom-path)))
+               (subs rom-path (inc slash))
+               rom-path)
+        dot (str/last-index-of base ".")
+        name (if (and dot (pos? dot)) (subs base 0 dot) base)
+        ext (if (and dot (pos? dot)) (str/lower-case (subs base dot)) "")
+        p (ffi/alloc game-info-ext-t)]
+    (ffi/write-field p game-info-ext-t :full-path (ffi/string->ptr rom-path))
+    (ffi/write-field p game-info-ext-t :archive-path ffi/null)
+    (ffi/write-field p game-info-ext-t :archive-file ffi/null)
+    (ffi/write-field p game-info-ext-t :dir (ffi/string->ptr dir))
+    (ffi/write-field p game-info-ext-t :name (ffi/string->ptr name))
+    (ffi/write-field p game-info-ext-t :ext (ffi/string->ptr ext))
+    (ffi/write-field p game-info-ext-t :meta ffi/null)
+    (ffi/write-field p game-info-ext-t :data data-ptr)
+    (ffi/write-field p game-info-ext-t :size (if (ffi/null? data-ptr) 0 n))
+    (ffi/write-field p game-info-ext-t :file-in-archive false)
+    (ffi/write-field p game-info-ext-t :persistent-data false)
+    p))
+
 (defn load-game
   "retro_load_game(&info). Cores with need_fullpath=false take the ROM bytes
-  in memory; need_fullpath=true cores take the path instead."
+  in memory; need_fullpath=true cores take the path instead. Also publishes a
+  retro_game_info_ext answer so GET_GAME_INFO_EXT works during the load."
   [rom-path]
   (let [rom (fs/read-all-bytes rom-path)
         n (count rom)
@@ -620,6 +1096,7 @@
                  ok))]
     (if need-fullpath
       (ffi/with-c-string [p rom-path]
+        (reset! game-info-ext-answer (build-game-info-ext rom-path n ffi/null))
         (ffi/with-layout [gi core/game-info-t]
           (ffi/write-field gi core/game-info-t :path p)
           (ffi/write-field gi core/game-info-t :data ffi/null)
@@ -628,12 +1105,51 @@
           (call gi)))
       (ffi/with-alloc [buf n]
         (ffi/write-array buf rom)
+        (reset! game-info-ext-answer (build-game-info-ext rom-path n buf))
         (ffi/with-layout [gi core/game-info-t]
           (ffi/write-field gi core/game-info-t :path ffi/null)
           (ffi/write-field gi core/game-info-t :data buf)
           (ffi/write-field gi core/game-info-t :size n)
           (ffi/write-field gi core/game-info-t :meta ffi/null)
           (call gi))))))
+
+(defn load-game-special
+  "retro_load_game_special(game_type, infos): load a subsystem/multi-file game
+  from one or more retro_game_info. infos is a seq of {:path <path>} maps, each
+  built into a retro_game_info with the same need_fullpath rules as load-game."
+  [game-type infos]
+  (let [infos (vec infos)
+        n (count infos)
+        roms (mapv fs/read-all-bytes (map :path infos))
+        need-fullpath (ffi/with-layout [si core/system-info-t]
+                        (core-call :get-system-info si)
+                        (ffi/read-field si core/system-info-t :need-fullpath))
+        gi-size (ffi/layout-size core/game-info-t)
+        buf (ffi/alloc (* gi-size n))
+        owned (atom [])]
+    (try
+      (dotimes [i n]
+        (let [gi (ffi/slice buf (* i gi-size))
+              rom (nth roms i)
+              path (:path (nth infos i))]
+          (if need-fullpath
+            (do (ffi/write-field gi core/game-info-t :path (ffi/string->ptr path))
+                (ffi/write-field gi core/game-info-t :data ffi/null)
+                (ffi/write-field gi core/game-info-t :size (count rom))
+                (ffi/write-field gi core/game-info-t :meta ffi/null))
+            (let [b (ffi/alloc (count rom))]
+              (swap! owned conj b)
+              (ffi/write-array b rom)
+              (ffi/write-field gi core/game-info-t :path ffi/null)
+              (ffi/write-field gi core/game-info-t :data b)
+              (ffi/write-field gi core/game-info-t :size (count rom))
+              (ffi/write-field gi core/game-info-t :meta ffi/null)))))
+      (let [ok (core-call :load-game-special game-type buf n)]
+        (log "retro_load_game_special:" ok)
+        ok)
+      (finally
+        (doseq [b @owned] (ffi/free b))
+        (ffi/free buf)))))
 
 ;; --- system AV info ---------------------------------------------------------
 ;; struct retro_system_av_info { retro_game_geometry geometry; retro_system_timing timing; }
