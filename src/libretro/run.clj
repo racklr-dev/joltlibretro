@@ -83,6 +83,10 @@
 (def ^:const RETRO-ENVIRONMENT-SET-MESSAGE-EXT 60)
 ;; 42 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
 (def ^:const RETRO-ENVIRONMENT-SET-SUPPORT-ACHIEVEMENTS 65578)
+(def ^:const RETRO-ENVIRONMENT-GET-INPUT-MAX-USERS 61)
+;; 81 | RETRO_ENVIRONMENT_EXPERIMENTAL (0x10000)
+(def ^:const RETRO-ENVIRONMENT-GET-TARGET-SAMPLE-RATE 65617)
+(def ^:const TARGET-SAMPLE-RATE 48000)
 
 ;; retro_get_memory_data/size ids.
 (def ^:const RETRO-MEMORY-SAVE-RAM 0)
@@ -462,6 +466,16 @@
       (ffi/write data :pointer (ffi/string->ptr dir))
       (log "[env] GET_CONTENT_DIRECTORY" dir)
       true)
+
+    ;; How many local players we host (port 0 only).
+    (= cmd RETRO-ENVIRONMENT-GET-INPUT-MAX-USERS)
+    (do (ffi/write data :uint 1)
+        true)
+
+    ;; Target audio sample rate for the core's mixer.
+    (= cmd RETRO-ENVIRONMENT-GET-TARGET-SAMPLE-RATE)
+    (do (ffi/write data :uint TARGET-SAMPLE-RATE)
+        true)
 
     :else
     (do (when (and (< cmd 100)
