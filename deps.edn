@@ -4,7 +4,7 @@
 ;; Cores are loaded at runtime by libretro.cores/load-core from
 ;; $JOLT_LIBRETRO_HOME/cores (or ./cores), so there is no :jolt/native entry
 ;; and no machine-local path here. Fetch cores + ROMs with ./install.sh.
-{:jolt/min-version "0.8.28"
+{:jolt/min-version "0.8.32"
 
  :paths ["src"]
 
