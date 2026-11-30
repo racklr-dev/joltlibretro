@@ -1116,15 +1116,19 @@
           (ffi/write-field gi core/game-info-t :size n)
           (ffi/write-field gi core/game-info-t :meta ffi/null)
           (call gi)))
-      (ffi/with-alloc [buf n]
-        (ffi/write-array buf rom)
-        (reset! game-info-ext-answer (build-game-info-ext rom-path n buf))
-        (ffi/with-layout [gi core/game-info-t]
-          (ffi/write-field gi core/game-info-t :path ffi/null)
-          (ffi/write-field gi core/game-info-t :data buf)
-          (ffi/write-field gi core/game-info-t :size n)
-          (ffi/write-field gi core/game-info-t :meta ffi/null)
-          (call gi))))))
+      ;; libretro.h: "It is preferable to set path even when need_fullpath
+      ;; is false" - cores like stella still build an FSNode from path during
+      ;; createConsole, so pass the path alongside the in-memory data.
+      (ffi/with-c-string [p rom-path]
+        (ffi/with-alloc [buf n]
+          (ffi/write-array buf rom)
+          (reset! game-info-ext-answer (build-game-info-ext rom-path n buf))
+          (ffi/with-layout [gi core/game-info-t]
+            (ffi/write-field gi core/game-info-t :path p)
+            (ffi/write-field gi core/game-info-t :data buf)
+            (ffi/write-field gi core/game-info-t :size n)
+            (ffi/write-field gi core/game-info-t :meta ffi/null)
+            (call gi)))))))
 
 (defn load-game-special
   "retro_load_game_special(game_type, infos): load a subsystem/multi-file game
